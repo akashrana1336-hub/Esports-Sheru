@@ -230,7 +230,11 @@
         "totalSlots": { "type": "number" },
         "filledSlots": { "type": "number" },
         "map": { "type": "string" },
-        "perspective": { "type": "string" }
+        "perspective": { "type": "string" },
+        "autoRepeatEnabled": { "type": "boolean" },
+        "autoRepeatScheduleId": { "type": "string", "maxLength": 128 },
+        "autoRepeatIntervalDays": { "type": "number" },
+        "sourceMatchId": { "type": "string", "maxLength": 128 }
       },
       "required": ["gameId", "title", "entryFee", "totalSlots"]
     },
@@ -377,6 +381,43 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "username", "roleLabel", "isActive", "permissions"]
+    },
+    "AutoMatchSchedule": {
+      "title": "Auto Match Schedule",
+      "description": "Recurring date-wise match template managed by Admin and Match Staff",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "gameId": { "type": "string", "maxLength": 64 },
+        "gameName": { "type": "string", "maxLength": 80 },
+        "modeDocId": { "type": "string", "maxLength": 120 },
+        "modeId": { "type": "string", "maxLength": 100 },
+        "mode": { "type": "string", "maxLength": 60 },
+        "section": { "type": "string", "maxLength": 80 },
+        "map": { "type": "string", "maxLength": 80 },
+        "image": { "type": "string", "maxLength": 350000 },
+        "entryFee": { "type": "number" },
+        "prize": { "type": "string", "maxLength": 60 },
+        "prizePool": { "type": "number" },
+        "maxPlayers": { "type": "number" },
+        "totalSlots": { "type": "number" },
+        "prizeType": { "type": "string", "enum": ["perKill", "survival"] },
+        "perKillAmount": { "type": "number" },
+        "winnersCount": { "type": "number" },
+        "prizeDistribution": { "type": "object" },
+        "positionWinnersCount": { "type": "number" },
+        "positionPrizeDistribution": { "type": "object" },
+        "scheduleTime": { "type": "string", "maxLength": 20 },
+        "lastScheduledTime": { "type": "string", "maxLength": 40 },
+        "intervalDays": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "lastSpawnedMatchId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "gameId", "totalSlots", "scheduleTime", "lastScheduledTime", "intervalDays", "isActive"]
     }
   },
   "firestore": {
@@ -459,6 +500,10 @@
     "/staff/{staffId}": {
       "schema": "StaffMember",
       "description": "Authorized staff roles and granular permissions managed strictly by Primary Admin"
+    },
+    "/autoMatchSchedules/{scheduleId}": {
+      "schema": "AutoMatchSchedule",
+      "description": "Recurring daily/date-wise tournament match templates managed by Admin & Match Staff"
     }
   }
 }

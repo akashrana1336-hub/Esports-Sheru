@@ -4,7 +4,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { 
   ArrowLeft, Plus, Loader2, Gamepad2, Map as MapIcon, 
   Users as UsersIcon, Clock, DollarSign, Trophy, Sparkles, Layers, ChevronDown,
-  Image as ImageIcon, Upload, Trash2, CheckCircle2, RefreshCw
+  Image as ImageIcon, Upload, Trash2, CheckCircle2, RefreshCw, Repeat
 } from 'lucide-react';
 import { Game, Page, StaffMember, Tournament } from '../types';
 import { GAMES } from '../constants';
@@ -12,6 +12,13 @@ import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { collection, doc, getDoc, getDocs, onSnapshot, serverTimestamp, runTransaction, query, orderBy } from 'firebase/firestore';
 import { GameMode } from './AdminModes';
 import { compressDataUrlIfHuge, uploadOriginalImage } from '../utils/imageCompressor';
+import {
+  buildAutoSchedulePayload,
+  extractClockTime,
+  generateScheduleId,
+  shiftLocalDateTime,
+} from '../utils/autoMatchScheduler';
+import { formatMatchTime } from '../utils/dateUtils';
 
 interface GameModeOption extends GameMode {
   docId?: string;
@@ -79,6 +86,7 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [formFeedback, setFormFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [autoRepeatEnabled, setAutoRepeatEnabled] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [matchForm, setMatchForm] = useState({
@@ -409,6 +417,7 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
       }
 
       const activeGameObj = gamesList.find(g => g.id === matchForm.gameId);
+      const scheduleId = autoRepeatEnabled ? generateScheduleId('sched') : '';
 
       await runTransaction(db, async (transaction) => {
         const counterRef = doc(db, 'meta', 'counters');
@@ -421,7 +430,7 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
 
         const displayId = `#${newMatchNumber.toString().padStart(3, '0')}`;
 
-        const baseData = {
+        const baseData: Record<string, any> = {
           title: matchForm.title,
           gameId: matchForm.gameId,
           gameName: activeGameObj?.title || matchForm.gameId,
@@ -440,8 +449,13 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
           playersCount: 0,
           players: [],
           status: 'upcoming',
+          autoRepeatEnabled: Boolean(autoRepeatEnabled),
+          autoRepeatIntervalDays: 1,
           createdAt: serverTimestamp()
         };
+        if (autoRepeatEnabled && scheduleId) {
+          baseData.autoRepeatScheduleId = scheduleId;
+        }
 
         let matchData: any = { ...baseData };
 
@@ -473,9 +487,29 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
         const newMatchRef = doc(collection(db, 'matches'));
         transaction.set(newMatchRef, matchData);
         transaction.set(counterRef, { matchCount: newMatchNumber }, { merge: true });
+
+        if (autoRepeatEnabled && scheduleId) {
+          const schedRef = doc(db, 'autoMatchSchedules', scheduleId);
+          const schedPayload = buildAutoSchedulePayload(
+            scheduleId,
+            matchData,
+            matchForm.time,
+            true,
+            1,
+            gamesList
+          );
+          schedPayload.createdAt = serverTimestamp();
+          schedPayload.lastSpawnedMatchId = newMatchRef.id;
+          transaction.set(schedRef, schedPayload);
+        }
       });
 
-      setFormFeedback({ type: 'success', text: 'Match created & published successfully!' });
+      setFormFeedback({
+        type: 'success',
+        text: autoRepeatEnabled
+          ? 'Match created & Auto Next-Date Schedule activated!'
+          : 'Match created & published successfully!',
+      });
       setTimeout(() => onPageChange(backTargetPage), 650);
     } catch (e: any) {
       console.error("Error creating match:", e);
@@ -833,6 +867,46 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
                 className="w-full h-12 bg-neutral-900 border border-neutral-800 rounded-xl px-3 text-xs font-bold outline-none focus:border-purple-500 transition-all text-white"
               />
             </div>
+          </div>
+
+          {/* Auto Next-Date Match Toggle */}
+          <div className={`p-4 rounded-2xl border transition-all ${
+            autoRepeatEnabled
+              ? 'bg-emerald-500/10 border-emerald-500/40'
+              : 'bg-neutral-900/70 border-neutral-800'
+          }`}>
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Repeat size={14} className={autoRepeatEnabled ? 'text-emerald-400' : 'text-neutral-400'} />
+                  <span className="text-xs font-black uppercase tracking-wider text-white">
+                    Auto Next-Date Match
+                  </span>
+                </div>
+                <p className="text-[10px] text-neutral-400 font-semibold mt-1 leading-snug">
+                  {autoRepeatEnabled
+                    ? `Active: Automatically creates next-date matches daily at ${matchForm.time ? extractClockTime(matchForm.time) : 'this time'} without manual work.`
+                    : 'Turn ON so this game/mode match auto-repeats for upcoming dates automatically.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAutoRepeatEnabled((prev) => !prev)}
+                className={`min-h-[40px] px-4 rounded-xl text-[10px] font-black uppercase tracking-widest border shrink-0 transition-all active:scale-95 ${
+                  autoRepeatEnabled
+                    ? 'bg-emerald-500 border-emerald-400 text-black shadow-lg shadow-emerald-500/25'
+                    : 'bg-neutral-800 border-neutral-700 text-neutral-300 hover:text-white'
+                }`}
+              >
+                {autoRepeatEnabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            {autoRepeatEnabled && matchForm.time && (
+              <div className="mt-2.5 pt-2.5 border-t border-emerald-500/20 flex items-center justify-between text-[10px] font-bold text-emerald-300">
+                <span>Next Auto Date Preview:</span>
+                <span className="font-black uppercase">{formatMatchTime(shiftLocalDateTime(matchForm.time, 1))}</span>
+              </div>
+            )}
           </div>
 
           {/* Entry Fee & Prize Pool */}

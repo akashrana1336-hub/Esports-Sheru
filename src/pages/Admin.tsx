@@ -10,12 +10,21 @@ import {
   ListChecks, FileText, Sparkles, PlusCircle, RotateCcw,
   Filter, ChevronUp, ChevronDown, Send, Bell, Image as ImageIcon,
   Ticket, Megaphone, XCircle, Landmark, Smartphone, Wrench, Globe,
-  Eye, EyeOff, Zap
+  Eye, EyeOff, Zap, Repeat
 } from 'lucide-react';
-import { Page, User, Tournament, Banner, PaymentGateway, GiftCard, Game, IpLimitRecord, IpAccessRequest, StaffMember } from '../types';
+import { Page, User, Tournament, Banner, PaymentGateway, GiftCard, Game, IpLimitRecord, IpAccessRequest, StaffMember, AutoMatchSchedule } from '../types';
 import { GAMES } from '../constants';
 import { db, auth, storage, handleFirestoreError, OperationType } from '../lib/firebase';
 import { formatMatchTime } from '../utils/dateUtils';
+import {
+  deleteAutoSchedule,
+  parseLocalDateTime,
+  shiftLocalDateTime,
+  spawnNextDateMatch,
+  syncDueAutoMatchSchedules,
+  toggleAutoRepeatForMatch,
+  toggleScheduleStatus,
+} from '../utils/autoMatchScheduler';
 import SafeImage from '../components/SafeImage';
 import { uploadOriginalImage } from '../utils/imageCompressor';
 import AdminNotificationsTab from '../components/AdminNotificationsTab';
@@ -320,6 +329,13 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
   const [matchStatusFilter, setMatchStatusFilter] = useState<'all' | 'upcoming' | 'ongoing' | 'completed' | 'cancelled' | 'need_room' | 'room_ready'>('all');
   const [isCancelConfirmOpen, setIsCancelConfirmOpen] = useState<{ isOpen: boolean; match: Tournament | null }>({ isOpen: false, match: null });
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [autoSchedules, setAutoSchedules] = useState<AutoMatchSchedule[]>([]);
+  const [autoSchedulesReady, setAutoSchedulesReady] = useState(false);
+  const [matchesReady, setMatchesReady] = useState(false);
+  const [isSyncingSchedules, setIsSyncingSchedules] = useState(false);
+  const [showAutoSchedulesPanel, setShowAutoSchedulesPanel] = useState(false);
+  const autoSyncLockRef = useRef(false);
+  const hasAutoSyncedInitialRef = useRef(false);
 
   const [appSettings, setAppSettings] = useState<any>(null);
   const [banners, setBanners] = useState<Banner[]>([]);
@@ -1391,6 +1407,7 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
       const allowModes = owner || Boolean(perms?.manageContent || perms?.manageMatches);
       const allowGiftCards = owner || Boolean(perms?.manageContent);
       const allowBanners = owner || Boolean(perms?.manageContent);
+      const allowAutoSchedules = owner || Boolean(perms?.manageMatches);
 
       if (allowUsers) {
         unsubs.push(
@@ -1406,10 +1423,28 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
         unsubs.push(
           onSnapshot(query(collection(db, 'matches'), limit(200)), (snapshot) => {
             setMatches(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Tournament)));
+            setMatchesReady(true);
           }, (err) => handleFirestoreError(err, OperationType.LIST, 'matches'))
         );
       } else {
         setMatches([]);
+        setMatchesReady(false);
+      }
+
+      if (allowAutoSchedules) {
+        unsubs.push(
+          onSnapshot(query(collection(db, 'autoMatchSchedules'), limit(100)), (snapshot) => {
+            const toMs = (ts: any) => (ts?.toMillis ? ts.toMillis() : ts?.seconds ? ts.seconds * 1000 : 0);
+            const rows = snapshot.docs
+              .map((d) => ({ id: d.id, ...d.data() } as AutoMatchSchedule))
+              .sort((a, b) => Number(b.isActive) - Number(a.isActive) || toMs(b.updatedAt) - toMs(a.updatedAt));
+            setAutoSchedules(rows);
+            setAutoSchedulesReady(true);
+          }, (err) => handleFirestoreError(err, OperationType.LIST, 'autoMatchSchedules'))
+        );
+      } else {
+        setAutoSchedules([]);
+        setAutoSchedulesReady(false);
       }
 
       if (allowTransactions) {
@@ -2053,6 +2088,74 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
     }
   };
 
+  const runAutoSync = async (silent = true, customMatches?: Tournament[]) => {
+    if (!canManageMatches || autoSyncLockRef.current) return;
+    if (autoSchedules.length === 0) {
+      if (!silent) showAdminToast('success', 'No auto-repeat schedules configured yet.');
+      return;
+    }
+    autoSyncLockRef.current = true;
+    if (!silent) setIsSyncingSchedules(true);
+    try {
+      const res = await syncDueAutoMatchSchedules({
+        schedules: autoSchedules,
+        matches: customMatches || matches,
+        gamesList,
+      });
+      if (res.createdCount > 0) {
+        showAdminToast(
+          'success',
+          `Auto-created ${res.createdCount} next-date match${res.createdCount > 1 ? 'es' : ''}: ${res.createdTitles.slice(0, 2).join(', ')}`
+        );
+      } else if (!silent) {
+        showAdminToast('success', 'All active auto schedules already have upcoming matches.');
+      }
+    } catch (err: any) {
+      console.error('Auto match sync error:', err);
+      if (!silent) showAdminToast('error', err?.message || 'Failed to sync auto-repeat matches.');
+    } finally {
+      autoSyncLockRef.current = false;
+      if (!silent) setIsSyncingSchedules(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!canManageMatches || !autoSchedulesReady || !matchesReady) return;
+    if (hasAutoSyncedInitialRef.current) return;
+    hasAutoSyncedInitialRef.current = true;
+    if (autoSchedules.some((s) => s.isActive)) {
+      void runAutoSync(true);
+    }
+  }, [canManageMatches, autoSchedulesReady, matchesReady, autoSchedules.length]);
+
+  const handleToggleMatchAutoRepeat = async (m: Tournament) => {
+    if (!m.id || isProcessing) return;
+    const nextEnabled = !m.autoRepeatEnabled;
+    setIsProcessing(true);
+    try {
+      const res = await toggleAutoRepeatForMatch({
+        match: m,
+        enable: nextEnabled,
+        gamesList,
+        existingMatches: matches,
+      });
+      if (nextEnabled) {
+        showAdminToast(
+          'success',
+          res.spawnedNext && res.nextTime
+            ? `Auto Next-Date ON & created match for ${formatMatchTime(res.nextTime)}!`
+            : 'Auto Next-Date Match turned ON.'
+        );
+      } else {
+        showAdminToast('success', 'Auto Next-Date Match turned OFF.');
+      }
+    } catch (err: any) {
+      showAdminToast('error', err?.message || 'Could not update Auto Next-Date toggle.');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
   const handleQuickMatchStatusChange = async (
     match: Tournament,
     targetStatus: 'upcoming' | 'ongoing' | 'completed'
@@ -2066,6 +2169,12 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
         status: targetStatus,
         updatedAt: serverTimestamp(),
       });
+      if ((targetStatus === 'ongoing' || targetStatus === 'completed') && match.autoRepeatEnabled) {
+        const updatedMatches = matches.map((item) =>
+          item.id === match.id ? { ...item, status: targetStatus } : item
+        );
+        void runAutoSync(true, updatedMatches);
+      }
     } catch (err) {
       console.error('Failed to update match status:', err);
       handleFirestoreError(err, OperationType.UPDATE, `matches/${match.id}`);
@@ -2364,6 +2473,12 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
 
       setIsResultModalOpen(false);
       showAdminToast('success', 'Results declared and prizes credited successfully!');
+      if (selectedMatchResults.autoRepeatEnabled) {
+        const updatedMatches = matches.map((item) =>
+          item.id === selectedMatchResults.id ? { ...item, status: 'completed' as const } : item
+        );
+        void runAutoSync(true, updatedMatches);
+      }
     } catch (e) {
       console.error("Error during result submission:", e);
       handleFirestoreError(e, OperationType.UPDATE, `matches/${selectedMatchResults.id}`);
@@ -2652,6 +2767,12 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
       }
 
       setIsDeclareRoomModalOpen(false);
+      if (updates.status === 'ongoing' && selectedDeclareRoomMatch.autoRepeatEnabled) {
+        const updatedMatches = matches.map((item) =>
+          item.id === selectedDeclareRoomMatch.id ? { ...item, status: 'ongoing' as const } : item
+        );
+        void runAutoSync(true, updatedMatches);
+      }
       setSelectedDeclareRoomMatch(null);
       showAdminToast('success', 'Room ID & Password declared & joined players notified!');
     } catch (err: any) {
@@ -3574,6 +3695,171 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
                     </span>
                   </button>
 
+                  {/* Auto Next-Date Schedules Control Bar */}
+                  <div className="p-4 bg-neutral-900/90 border border-neutral-800 rounded-2xl space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                          <Repeat size={15} />
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="text-xs font-black uppercase tracking-wider text-white">
+                            Auto Next-Date Matches
+                          </h4>
+                          <p className="text-[10px] font-semibold text-neutral-400 truncate">
+                            {autoSchedules.filter((s) => s.isActive).length} active • {autoSchedules.length} saved schedule{autoSchedules.length === 1 ? '' : 's'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isSyncingSchedules || isProcessing}
+                          onClick={() => runAutoSync(false)}
+                          className="min-h-[34px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[9px] font-black uppercase tracking-wider flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          {isSyncingSchedules ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                          Sync Dates
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowAutoSchedulesPanel((prev) => !prev)}
+                          className={`min-h-[34px] px-3 rounded-xl border text-[9px] font-black uppercase tracking-wider transition-colors ${
+                            showAutoSchedulesPanel
+                              ? 'bg-purple-600 border-purple-500 text-white'
+                              : 'bg-neutral-800 border-neutral-700 text-neutral-300 hover:text-white'
+                          }`}
+                        >
+                          {showAutoSchedulesPanel ? 'Hide List' : 'Manage'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {showAutoSchedulesPanel && (
+                      <div className="pt-3 border-t border-neutral-800 space-y-2.5">
+                        {autoSchedules.length === 0 ? (
+                          <p className="text-[11px] text-neutral-500 text-center py-2">
+                            No auto schedules yet. Turn ON Auto Next-Date when creating a match or on any match card below.
+                          </p>
+                        ) : (
+                          autoSchedules.map((sched) => {
+                            const nextPreview = shiftLocalDateTime(sched.lastScheduledTime, sched.intervalDays || 1);
+                            return (
+                              <div
+                                key={sched.id}
+                                className="p-3 rounded-xl bg-black/60 border border-neutral-800 flex flex-col gap-2"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-black text-white truncate">{sched.title}</p>
+                                    <p className="text-[10px] font-semibold text-neutral-400 truncate">
+                                      {(sched.gameName || sched.gameId).toUpperCase()} • {sched.section} ({sched.mode}) • Daily {sched.scheduleTime}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={isProcessing}
+                                    onClick={async () => {
+                                      setIsProcessing(true);
+                                      try {
+                                        await toggleScheduleStatus(sched, !sched.isActive, matches);
+                                        showAdminToast(
+                                          'success',
+                                          `"${sched.title}" auto-repeat turned ${!sched.isActive ? 'ON' : 'OFF'}.`
+                                        );
+                                      } catch (err: any) {
+                                        showAdminToast('error', err?.message || 'Failed to update schedule status.');
+                                      } finally {
+                                        setIsProcessing(false);
+                                      }
+                                    }}
+                                    className={`min-h-[32px] px-3 rounded-lg text-[9px] font-black uppercase tracking-widest border shrink-0 transition-all ${
+                                      sched.isActive
+                                        ? 'bg-emerald-500 border-emerald-400 text-black'
+                                        : 'bg-neutral-800 border-neutral-700 text-neutral-400'
+                                    }`}
+                                  >
+                                    {sched.isActive ? 'ON' : 'OFF'}
+                                  </button>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-2 text-[9px] text-neutral-400 pt-1 border-t border-neutral-800/70">
+                                  <span>Last: {formatMatchTime(sched.lastScheduledTime)}</span>
+                                  <span>Next: {formatMatchTime(nextPreview)}</span>
+                                </div>
+
+                                <div className="flex items-center gap-2 pt-0.5">
+                                  <button
+                                    type="button"
+                                    disabled={isProcessing}
+                                    onClick={async () => {
+                                      setIsProcessing(true);
+                                      try {
+                                        const latestInSched = matches
+                                          .filter((m) => m.autoRepeatScheduleId === sched.id && m.status !== 'cancelled')
+                                          .reduce((acc, m) => {
+                                            const mMs = parseLocalDateTime(m.time)?.getTime() || 0;
+                                            return mMs > acc.ms ? { ms: mMs, time: m.time } : acc;
+                                          }, { ms: parseLocalDateTime(sched.lastScheduledTime)?.getTime() || 0, time: sched.lastScheduledTime });
+                                        const targetTime = shiftLocalDateTime(latestInSched.time, sched.intervalDays || 1);
+                                        const res = await spawnNextDateMatch({
+                                          template: sched,
+                                          targetTime,
+                                          scheduleId: sched.id,
+                                          intervalDays: sched.intervalDays || 1,
+                                          autoRepeatEnabled: sched.isActive,
+                                          sourceMatchId: sched.lastSpawnedMatchId,
+                                          gamesList,
+                                          existingMatches: matches,
+                                          requireActiveSchedule: false,
+                                        });
+                                        if (res.created) {
+                                          showAdminToast(
+                                            'success',
+                                            `Created next-date match ${res.displayId || ''} for ${formatMatchTime(targetTime)}!`
+                                          );
+                                        } else {
+                                          showAdminToast('error', `Match already exists for ${formatMatchTime(targetTime)}.`);
+                                        }
+                                      } catch (err: any) {
+                                        showAdminToast('error', err?.message || 'Failed to create next-date match.');
+                                      } finally {
+                                        setIsProcessing(false);
+                                      }
+                                    }}
+                                    className="flex-1 min-h-[32px] px-2.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/35 text-purple-300 text-[9px] font-black uppercase tracking-wider"
+                                  >
+                                    Create Next Date Now
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isProcessing}
+                                    onClick={() => {
+                                      setAdminConfirm({
+                                        title: 'Delete Auto Schedule?',
+                                        message: `Remove recurring auto-repeat schedule for "${sched.title}"? Existing matches will remain.`,
+                                        confirmLabel: 'Delete',
+                                        danger: true,
+                                        onConfirm: async () => {
+                                          await deleteAutoSchedule(sched.id);
+                                          showAdminToast('success', 'Auto-repeat schedule removed.');
+                                        },
+                                      });
+                                    }}
+                                    className="min-h-[32px] w-8 rounded-lg bg-red-500/10 hover:bg-red-500/25 border border-red-500/25 text-red-400 flex items-center justify-center"
+                                    title="Delete Schedule"
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   <div className="relative">
                     <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-neutral-500" size={16} />
                     <input
@@ -3748,6 +4034,24 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
                                </span>
                              </div>
                            <div className="flex items-center gap-1.5 shrink-0">
+                             <button
+                               type="button"
+                               disabled={isProcessing}
+                               onClick={(e) => {
+                                 e.preventDefault();
+                                 e.stopPropagation();
+                                 void handleToggleMatchAutoRepeat(m);
+                               }}
+                               className={`px-2 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider border flex items-center gap-1 transition-all disabled:opacity-50 ${
+                                 m.autoRepeatEnabled
+                                   ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/30'
+                                   : 'bg-neutral-800/80 border-neutral-700 text-neutral-400 hover:text-white'
+                               }`}
+                               title="Toggle Auto Next-Date Match ON/OFF"
+                             >
+                               <Repeat size={11} />
+                               <span>{m.autoRepeatEnabled ? 'Auto ON' : 'Auto OFF'}</span>
+                             </button>
                              <button 
                                onClick={(e) => {
                                  e.preventDefault();

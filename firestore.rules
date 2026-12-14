@@ -121,6 +121,30 @@ service cloud.firestore {
              (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300));
     }
 
+    function isValidAutoSchedule(data) {
+      return data.keys().hasAll(['id', 'title', 'gameId', 'totalSlots', 'scheduleTime', 'lastScheduledTime', 'intervalDays', 'isActive']) &&
+             isValidId(data.id) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.gameId is string && data.gameId.size() >= 1 && data.gameId.size() <= 64 &&
+             data.totalSlots is number && data.totalSlots >= 2 && data.totalSlots <= 1000 &&
+             data.scheduleTime is string && data.scheduleTime.size() <= 20 &&
+             data.lastScheduledTime is string && data.lastScheduledTime.size() <= 40 &&
+             data.intervalDays is number && data.intervalDays >= 1 && data.intervalDays <= 365 &&
+             data.isActive is bool &&
+             (!('gameName' in data) || (data.gameName is string && data.gameName.size() <= 80)) &&
+             (!('modeDocId' in data) || (data.modeDocId is string && data.modeDocId.size() <= 120)) &&
+             (!('modeId' in data) || (data.modeId is string && data.modeId.size() <= 100)) &&
+             (!('mode' in data) || (data.mode is string && data.mode.size() <= 60)) &&
+             (!('section' in data) || (data.section is string && data.section.size() <= 80)) &&
+             (!('map' in data) || (data.map is string && data.map.size() <= 80)) &&
+             (!('image' in data) || (data.image is string && data.image.size() <= 350000)) &&
+             (!('entryFee' in data) || (data.entryFee is number && data.entryFee >= 0 && data.entryFee <= 1000000)) &&
+             (!('prizePool' in data) || (data.prizePool is number && data.prizePool >= 0 && data.prizePool <= 10000000)) &&
+             (!('prize' in data) || (data.prize is string && data.prize.size() <= 60)) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128)) &&
+             (!('lastSpawnedMatchId' in data) || (data.lastSpawnedMatchId is string && data.lastSpawnedMatchId.size() <= 128));
+    }
+
     // --- Specific Collection Rules ---
 
     // Staff Registry: Managed strictly by Primary Admin; users can only read their own record
@@ -523,6 +547,21 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create, update: if isAdmin() && isValidId(requestId) && isValidIpAccessRequest(request.resource.data);
       allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    // Auto Next-Date Match Schedules: Managed strictly by Primary Admin & Match Staff
+    match /autoMatchSchedules/{scheduleId} {
+      allow get: if (isAdmin() || hasStaffPerm('manageMatches')) && isValidId(scheduleId);
+      allow list: if isAdmin() || hasStaffPerm('manageMatches');
+      allow create: if (isAdmin() || hasStaffPerm('manageMatches')) &&
+                       isValidId(scheduleId) &&
+                       isValidAutoSchedule(request.resource.data) &&
+                       request.resource.data.id == scheduleId;
+      allow update: if (isAdmin() || hasStaffPerm('manageMatches')) &&
+                       isValidId(scheduleId) &&
+                       isValidAutoSchedule(request.resource.data) &&
+                       request.resource.data.id == scheduleId;
+      allow delete: if (isAdmin() || hasStaffPerm('manageMatches')) && isValidId(scheduleId);
     }
   }
 }

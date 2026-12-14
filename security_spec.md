@@ -16,6 +16,9 @@
 4. **Public App Download Metadata (`appSettings/webapp_config`)**:
    - Unauthenticated `/download` and `/invite/:refCode` visitors can `get` ONLY `appSettings/webapp_config` (app version, hosted APK download path, public build metadata).
    - All other `appSettings` documents (`security_ip`, `referral_support`, `login_popup`, `maintenance`) require `isSignedIn()` to read and `isAdmin()` to write.
+5. **Auto Next-Date Match Schedules (`/autoMatchSchedules/{scheduleId}`)**:
+   - Strictly restricted (`get`, `list`, `create`, `update`, `delete`) to Primary Admin (`isAdmin()`) or active Staff holding `manageMatches` permission (`hasStaffPerm('manageMatches')`).
+   - All writes must pass `isValidId(scheduleId)` and `isValidAutoSchedule(request.resource.data)` validating bounds (`title <= 160`, `gameId <= 64`, `totalSlots` 2..1000, `intervalDays` 1..365, `isActive` boolean).
 
 ## 2. Adversarial Payloads Blocked
 - Staff or regular user creating/updating `/staff/{uid}` to grant themselves extra permissions or impersonate Admin -> DENIED (`isAdmin()` required).
@@ -23,3 +26,4 @@
 - Unauthenticated `get` on `appSettings/security_ip` or `paymentSettings` -> DENIED (`settingId == 'webapp_config'` only when unauthenticated).
 - User updating own `users/{uid}` document to clear `ipDocId` or forge `isAdmin` -> DENIED (absent from `affectedKeys().hasOnly(...)`).
 - Admin spoofing without verified email (`email_verified == false`) -> DENIED (`isAdmin()` requires UID match or `email_verified == true`).
+- Regular user or non-match Staff reading, pausing, creating, or deleting `/autoMatchSchedules/{scheduleId}` -> DENIED (`isAdmin() || hasStaffPerm('manageMatches')` required).

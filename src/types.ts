@@ -63,7 +63,43 @@ export interface Tournament {
   status?: 'upcoming' | 'ongoing' | 'completed' | 'cancelled' | 'active'; // Included active for backward compatibility
   description?: string;
   rules?: string[] | string;
+  autoRepeatEnabled?: boolean;
+  autoRepeatScheduleId?: string;
+  autoRepeatIntervalDays?: number;
+  sourceMatchId?: string;
   createdAt?: any;
+}
+
+export interface AutoMatchSchedule {
+  id: string;
+  title: string;
+  gameId: string;
+  gameName?: string;
+  modeDocId?: string;
+  modeId?: string;
+  mode: string;
+  section: string;
+  map: string;
+  image?: string;
+  entryFee: number;
+  prize: string;
+  prizePool: number;
+  maxPlayers: number;
+  totalSlots: number;
+  prizeType?: 'perKill' | 'survival';
+  perKillAmount?: number;
+  winnersCount?: number;
+  prizeDistribution?: Record<number, number>;
+  positionWinnersCount?: number;
+  positionPrizeDistribution?: Record<number, number>;
+  scheduleTime: string;
+  lastScheduledTime: string;
+  intervalDays: number;
+  isActive: boolean;
+  createdBy?: string;
+  lastSpawnedMatchId?: string;
+  createdAt?: any;
+  updatedAt?: any;
 }
 
 export interface UserStats {
