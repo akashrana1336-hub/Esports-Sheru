@@ -51,16 +51,42 @@ export function parseLocalDateTime(timeStr: string): Date | null {
   // Date-only format: YYYY-MM-DD
   const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
   if (dateOnlyMatch) {
-    const d = new Date(
-      Number(dateOnlyMatch[1]),
-      Number(dateOnlyMatch[2]) - 1,
-      Number(dateOnlyMatch[3]),
-      18,
-      0,
-      0,
-      0
-    );
-    return Number.isNaN(d.getTime()) ? null : d;
+    const year = Number(dateOnlyMatch[1]);
+    const month = Number(dateOnlyMatch[2]);
+    const day = Number(dateOnlyMatch[3]);
+    const d = new Date(year, month - 1, day, 20, 0, 0, 0);
+    if (
+      !Number.isNaN(d.getTime()) &&
+      d.getFullYear() === year &&
+      d.getMonth() === month - 1 &&
+      d.getDate() === day
+    ) {
+      return d;
+    }
+    return null;
+  }
+
+  // Legacy Indian DD/MM/YYYY format (with optional time)
+  const dmyMatch = /^(\d{2})\/(\d{2})\/(\d{4})(?:.*?\b(\d{1,2}):(\d{2})\s*(AM|PM)?)?$/i.exec(trimmed);
+  if (dmyMatch) {
+    const day = Number(dmyMatch[1]);
+    const month = Number(dmyMatch[2]);
+    const year = Number(dmyMatch[3]);
+    let hour = dmyMatch[4] ? Number(dmyMatch[4]) : 20;
+    const minute = dmyMatch[5] ? Number(dmyMatch[5]) : 0;
+    const ampm = (dmyMatch[6] || '').toUpperCase();
+    if (ampm === 'PM' && hour < 12) hour += 12;
+    if (ampm === 'AM' && hour === 12) hour = 0;
+    const d = new Date(year, month - 1, day, hour, minute, 0, 0);
+    if (
+      !Number.isNaN(d.getTime()) &&
+      d.getFullYear() === year &&
+      d.getMonth() === month - 1 &&
+      d.getDate() === day
+    ) {
+      return d;
+    }
+    return null;
   }
 
   const parsed = new Date(trimmed);
@@ -76,12 +102,42 @@ export function formatLocalDateTime(date: Date): string {
   return `${y}-${m}-${d}T${hh}:${mm}`;
 }
 
+export function getLocalDateKey(input: Date | string): string {
+  const d = typeof input === 'string' ? parseLocalDateTime(input) : input;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear().toString().padStart(4, '0');
+  const m = (d.getMonth() + 1).toString().padStart(2, '0');
+  const day = d.getDate().toString().padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getDefaultTodayMatchDateTime(now = new Date()): string {
+  // Default to 20:00 today, or next full hour +1 if already 19:00 or later
+  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 20, 0, 0, 0);
+  if (now.getHours() >= 19) {
+    target.setHours(now.getHours() + 1, 0, 0, 0);
+  }
+  return formatLocalDateTime(target);
+}
+
 export function extractClockTime(timeStr: string): string {
   const parsed = parseLocalDateTime(timeStr);
-  if (!parsed) return '18:00';
+  if (!parsed) return '20:00';
   const hh = parsed.getHours().toString().padStart(2, '0');
   const mm = parsed.getMinutes().toString().padStart(2, '0');
   return `${hh}:${mm}`;
+}
+
+export function combineDateKeyAndClock(dateKey: string, clockHHMM: string): string {
+  const dateParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  const timeParts = /^(\d{2}):(\d{2})$/.exec(clockHHMM);
+  if (!dateParts) return formatLocalDateTime(new Date());
+  const y = Number(dateParts[1]);
+  const m = Number(dateParts[2]);
+  const d = Number(dateParts[3]);
+  const hh = timeParts ? Number(timeParts[1]) : 20;
+  const mm = timeParts ? Number(timeParts[2]) : 0;
+  return formatLocalDateTime(new Date(y, m - 1, d, hh, mm, 0, 0));
 }
 
 export function shiftLocalDateTime(timeStr: string, daysToAdd = 1): string {
@@ -100,8 +156,10 @@ export function shiftLocalDateTime(timeStr: string, daysToAdd = 1): string {
 }
 
 /**
- * Computes the next upcoming date-wise schedule timestamp (`YYYY-MM-DDTHH:mm`)
- * strictly in the future relative to `nowMs`, preserving exact local HH:mm.
+ * Computes the next date-wise match timestamp (`YYYY-MM-DDTHH:mm`):
+ * - Example: If latest match is 14 Dec and today is 14 Dec -> returns 15 Dec (exact +1 day).
+ * - Example: If latest match is 15 Dec and today becomes 15 Dec -> returns 16 Dec (exact +1 day).
+ * - If multiple days were missed offline (latestDateKey < todayKey), jumps safely to today's slot (if upcoming) or tomorrow's slot.
  */
 export function computeNextScheduleDateTime(
   baseTimeStr: string,
@@ -110,14 +168,16 @@ export function computeNextScheduleDateTime(
 ): string {
   const stepDays = Math.max(1, Math.round(intervalDays || 1));
   const parsedBase = parseLocalDateTime(baseTimeStr);
+  const now = new Date(nowMs);
+  const todayKey = getLocalDateKey(now);
+
   if (!parsedBase) {
-    const tomorrow = new Date(nowMs);
-    tomorrow.setDate(tomorrow.getDate() + stepDays);
-    tomorrow.setSeconds(0, 0);
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + stepDays, 20, 0, 0, 0);
     return formatLocalDateTime(tomorrow);
   }
 
-  let candidate = new Date(
+  const baseKey = getLocalDateKey(parsedBase);
+  const candidate = new Date(
     parsedBase.getFullYear(),
     parsedBase.getMonth(),
     parsedBase.getDate() + stepDays,
@@ -126,21 +186,38 @@ export function computeNextScheduleDateTime(
     0,
     0
   );
+  const candidateKey = getLocalDateKey(candidate);
 
-  // If the candidate is still in the past (e.g., admin opens dashboard several days later),
-  // step forward date-wise until strictly after nowMs.
-  let guard = 0;
-  while (candidate.getTime() <= nowMs && guard < 365) {
-    candidate = new Date(
-      candidate.getFullYear(),
-      candidate.getMonth(),
-      candidate.getDate() + stepDays,
-      candidate.getHours(),
-      candidate.getMinutes(),
+  // Normal day-to-day flow (14 Dec -> 15 Dec on 14 Dec, 15 Dec -> 16 Dec on 15 Dec)
+  if (candidateKey >= todayKey && baseKey >= todayKey) {
+    return formatLocalDateTime(candidate);
+  }
+
+  // If base was yesterday (e.g. 14 Dec) and today is 15 Dec, candidate is 15 Dec;
+  // or if older missed days occurred: ensure at least today's upcoming slot or tomorrow's slot
+  if (candidateKey < todayKey) {
+    const todayAtClock = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      parsedBase.getHours(),
+      parsedBase.getMinutes(),
       0,
       0
     );
-    guard += 1;
+    if (todayAtClock.getTime() > nowMs) {
+      return formatLocalDateTime(todayAtClock);
+    }
+    const tomorrowAtClock = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() + stepDays,
+      parsedBase.getHours(),
+      parsedBase.getMinutes(),
+      0,
+      0
+    );
+    return formatLocalDateTime(tomorrowAtClock);
   }
 
   return formatLocalDateTime(candidate);
@@ -149,8 +226,7 @@ export function computeNextScheduleDateTime(
 /**
  * Computes the target time for a newly spawned match when an Admin edits
  * a match's date/time:
- * - If the match is still upcoming/ongoing, spawns +intervalDays ahead of the updated time.
- * - If the match is completed/cancelled, spawns directly at the updated time (or next future day if past).
+ * - Always adds +intervalDays (+1 day) directly to the updated date/time (or uses updatedTimeStr directly if completed/cancelled in the future).
  */
 export function computeDateChangeSpawnTime(
   updatedTimeStr: string,
@@ -349,14 +425,15 @@ export async function spawnNextDateMatch(params: {
   } = params;
 
   const cleanScheduleId = scheduleId ? sanitizeScheduleId(scheduleId) : '';
+  const targetDateKey = getLocalDateKey(targetTime);
 
   // Pre-flight duplicate check against already-loaded non-cancelled matches
   const duplicateExists = existingMatches.some((m) => {
     if (m.status === 'cancelled') return false;
-    if (m.time !== targetTime) return false;
-    if (cleanScheduleId && m.autoRepeatScheduleId) {
-      return m.autoRepeatScheduleId === cleanScheduleId;
+    if (cleanScheduleId && m.autoRepeatScheduleId === cleanScheduleId) {
+      return m.time === targetTime || (targetDateKey && getLocalDateKey(m.time) === targetDateKey);
     }
+    if (m.time !== targetTime) return false;
     return (
       (m.gameId || 'freefire') === (template.gameId || 'freefire') &&
       (m.modeId || 'classic') === (template.modeId || 'classic') &&
@@ -474,7 +551,7 @@ export async function toggleAutoRepeatForMatch(params: {
     const schedPayload = buildAutoSchedulePayload(
       scheduleId,
       match,
-      match.time || formatLocalDateTime(new Date()),
+      match.time || getDefaultTodayMatchDateTime(),
       enable,
       intervalDays,
       gamesList
@@ -484,25 +561,22 @@ export async function toggleAutoRepeatForMatch(params: {
     handleFirestoreError(err, OperationType.WRITE, `autoMatchSchedules/${scheduleId}`);
   }
 
-  // If enabling ON and the match is already ongoing/completed or its scheduled time already passed,
-  // and no future upcoming match exists for this schedule, automatically generate the next date match now.
+  // Whenever Admin turns Auto ON for a match (e.g., 14 Dec), immediately ensure
+  // the next calendar day match (15 Dec, exact +1 day) exists if not already created.
   if (enable) {
     const nowMs = Date.now();
-    const hasFutureMatch = existingMatches.some((m) => {
-      if (m.status === 'cancelled' || m.status === 'completed') return false;
+    const baseTime = match.time || getDefaultTodayMatchDateTime(new Date(nowMs));
+    const nextTime = computeNextScheduleDateTime(baseTime, intervalDays, nowMs);
+    const nextDateKey = getLocalDateKey(nextTime);
+
+    const alreadyHasNext = existingMatches.some((m) => {
+      if (m.status === 'cancelled') return false;
       if (m.autoRepeatScheduleId !== scheduleId) return false;
-      const d = parseLocalDateTime(m.time);
-      return Boolean(d && d.getTime() > nowMs);
+      const mKey = getLocalDateKey(m.time);
+      return mKey >= nextDateKey;
     });
 
-    const currentTimeDate = parseLocalDateTime(match.time);
-    const matchPassedOrDone =
-      match.status === 'ongoing' ||
-      match.status === 'completed' ||
-      Boolean(currentTimeDate && currentTimeDate.getTime() <= nowMs);
-
-    if (!hasFutureMatch && matchPassedOrDone) {
-      const nextTime = computeNextScheduleDateTime(match.time, intervalDays, nowMs);
+    if (!alreadyHasNext) {
       const res = await spawnNextDateMatch({
         template: match,
         targetTime: nextTime,
@@ -536,9 +610,9 @@ export async function toggleScheduleStatus(
     handleFirestoreError(err, OperationType.UPDATE, `autoMatchSchedules/${scheduleId}`);
   }
 
-  // Keep latest match flag in sync where applicable
+  // Keep linked matches flag in sync where applicable
   const linkedMatches = matches.filter((m) => m.autoRepeatScheduleId === scheduleId);
-  for (const m of linkedMatches.slice(0, 5)) {
+  for (const m of linkedMatches.slice(0, 10)) {
     if (!m.id) continue;
     try {
       await updateDoc(doc(db, 'matches', m.id), {
@@ -561,9 +635,10 @@ export async function deleteAutoSchedule(scheduleId: string): Promise<void> {
 }
 
 /**
- * Checks all active AutoMatchSchedules and ensures every active schedule that has
- * no future upcoming match (e.g., current match started, completed, or passed time)
- * automatically gets its next-date match generated date-wise.
+ * Date-wise Auto Scheduler:
+ * - Suppose today is 14 Dec and 14 Dec + 15 Dec exist -> tomorrowKey is 15 Dec -> latestDateKey (15 Dec) >= tomorrowKey -> wait.
+ * - As soon as calendar turns 15 Dec -> todayKey is 15 Dec, tomorrowKey is 16 Dec ->
+ *   latestDateKey (15 Dec) < tomorrowKey (16 Dec) -> automatically creates 16 Dec (exact +1 day, same time)!
  */
 export async function syncDueAutoMatchSchedules(params: {
   schedules: AutoMatchSchedule[];
@@ -577,49 +652,43 @@ export async function syncDueAutoMatchSchedules(params: {
     return { createdCount: 0, createdTitles: [] };
   }
 
+  const now = new Date(nowMs);
+  const tomorrowDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+  const tomorrowKey = getLocalDateKey(tomorrowDate);
+
   const workingMatches = [...matches];
   let createdCount = 0;
   const createdTitles: string[] = [];
 
   for (const sched of activeSchedules) {
+    const stepDays = Math.max(1, Math.round(sched.intervalDays || 1));
     const related = workingMatches.filter(
       (m) => m.autoRepeatScheduleId === sched.id && m.status !== 'cancelled'
     );
 
-    const hasFutureUpcoming = related.some((m) => {
-      const status = (m.status || 'upcoming').toLowerCase();
-      if (status !== 'upcoming' && status !== 'active') return false;
-      const d = parseLocalDateTime(m.time);
-      return Boolean(d && d.getTime() > nowMs);
-    });
-
-    if (hasFutureUpcoming) {
-      continue;
-    }
-
-    // Find the latest scheduled time among related matches or the schedule itself
     let latestTimeStr = sched.lastScheduledTime || '';
-    let latestTimeMs = parseLocalDateTime(latestTimeStr)?.getTime() || 0;
+    let latestDateKey = getLocalDateKey(latestTimeStr);
 
     for (const m of related) {
-      const mMs = parseLocalDateTime(m.time)?.getTime() || 0;
-      if (mMs >= latestTimeMs) {
-        latestTimeMs = mMs;
+      const mKey = getLocalDateKey(m.time);
+      if (mKey && (!latestDateKey || mKey > latestDateKey)) {
+        latestDateKey = mKey;
         latestTimeStr = m.time;
       }
     }
 
-    const nextTime = computeNextScheduleDateTime(
-      latestTimeStr,
-      sched.intervalDays || 1,
-      nowMs
-    );
+    // Check if the next day (tomorrowKey = today + 1 day) or later is already created
+    if (latestDateKey && latestDateKey >= tomorrowKey) {
+      continue;
+    }
+
+    const nextTime = computeNextScheduleDateTime(latestTimeStr, stepDays, nowMs);
 
     const res = await spawnNextDateMatch({
       template: sched,
       targetTime: nextTime,
       scheduleId: sched.id,
-      intervalDays: sched.intervalDays || 1,
+      intervalDays: stepDays,
       autoRepeatEnabled: true,
       sourceMatchId: sched.lastSpawnedMatchId,
       gamesList,

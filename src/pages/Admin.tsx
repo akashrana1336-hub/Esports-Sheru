@@ -2088,9 +2088,13 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
     }
   };
 
+  const latestSyncInputsRef = useRef({ autoSchedules, matches, gamesList });
+  latestSyncInputsRef.current = { autoSchedules, matches, gamesList };
+
   const runAutoSync = async (silent = true, customMatches?: Tournament[]) => {
+    const latest = latestSyncInputsRef.current;
     if (!canManageMatches || autoSyncLockRef.current) return;
-    if (autoSchedules.length === 0) {
+    if (latest.autoSchedules.length === 0) {
       if (!silent) showAdminToast('success', 'No auto-repeat schedules configured yet.');
       return;
     }
@@ -2098,9 +2102,9 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
     if (!silent) setIsSyncingSchedules(true);
     try {
       const res = await syncDueAutoMatchSchedules({
-        schedules: autoSchedules,
-        matches: customMatches || matches,
-        gamesList,
+        schedules: latest.autoSchedules,
+        matches: customMatches || latest.matches,
+        gamesList: latest.gamesList,
       });
       if (res.createdCount > 0) {
         showAdminToast(
@@ -2121,12 +2125,35 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
 
   useEffect(() => {
     if (!canManageMatches || !autoSchedulesReady || !matchesReady) return;
-    if (hasAutoSyncedInitialRef.current) return;
-    hasAutoSyncedInitialRef.current = true;
-    if (autoSchedules.some((s) => s.isActive)) {
-      void runAutoSync(true);
+    if (!hasAutoSyncedInitialRef.current) {
+      hasAutoSyncedInitialRef.current = true;
+      if (autoSchedules.some((s) => s.isActive)) {
+        void runAutoSync(true);
+      }
     }
-  }, [canManageMatches, autoSchedulesReady, matchesReady, autoSchedules.length]);
+
+    const triggerCheck = () => {
+      if (latestSyncInputsRef.current.autoSchedules.some((s) => s.isActive)) {
+        void runAutoSync(true);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerCheck();
+      }
+    };
+
+    window.addEventListener('focus', triggerCheck);
+    document.addEventListener('visibilitychange', onVisibility);
+    const intervalId = window.setInterval(triggerCheck, 60_000);
+
+    return () => {
+      window.removeEventListener('focus', triggerCheck);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [canManageMatches, autoSchedulesReady, matchesReady]);
 
   const handleToggleMatchAutoRepeat = async (m: Tournament) => {
     if (!m.id || isProcessing) return;

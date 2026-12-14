@@ -10,6 +10,7 @@ import RulesModal from '../components/RulesModal';
 import SafeImage from '../components/SafeImage';
 import AppCurrencyBadge from '../components/AppCurrencyBadge';
 import { useBranding } from '../context/BrandingContext';
+import { parseLocalDateTime } from '../utils/autoMatchScheduler';
 
 interface TournamentListProps {
   onPageChange: (page: Page, id?: string) => void;
@@ -25,7 +26,7 @@ function GoldenCoinIcon({ size = 16 }: { size?: number }) {
 function formatTournamentSchedule(timeStr?: string) {
   if (!timeStr) return 'Time : 21/08/2026 at 08:00 AM';
   try {
-    const d = new Date(timeStr);
+    const d = parseLocalDateTime(timeStr) || new Date(timeStr);
     if (isNaN(d.getTime())) {
       return `Time : ${timeStr}`;
     }

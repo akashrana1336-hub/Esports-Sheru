@@ -14,8 +14,10 @@ import { GameMode } from './AdminModes';
 import { compressDataUrlIfHuge, uploadOriginalImage } from '../utils/imageCompressor';
 import {
   buildAutoSchedulePayload,
+  buildMatchPayload,
   extractClockTime,
   generateScheduleId,
+  getDefaultTodayMatchDateTime,
   shiftLocalDateTime,
 } from '../utils/autoMatchScheduler';
 import { formatMatchTime } from '../utils/dateUtils';
@@ -103,7 +105,7 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
     prizePool: 300,
     maxPlayers: 48,
     totalSlots: 48,
-    time: '',
+    time: duplicateId ? '' : getDefaultTodayMatchDateTime(),
     prizeType: 'perKill' as 'perKill' | 'survival',
     perKillAmount: 5,
     winnersCount: 1,
@@ -418,6 +420,8 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
 
       const activeGameObj = gamesList.find(g => g.id === matchForm.gameId);
       const scheduleId = autoRepeatEnabled ? generateScheduleId('sched') : '';
+      const nextDateTime = autoRepeatEnabled ? shiftLocalDateTime(matchForm.time, 1) : '';
+      let createdNextDisplayId = '';
 
       await runTransaction(db, async (transaction) => {
         const counterRef = doc(db, 'meta', 'counters');
@@ -486,28 +490,42 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
 
         const newMatchRef = doc(collection(db, 'matches'));
         transaction.set(newMatchRef, matchData);
-        transaction.set(counterRef, { matchCount: newMatchNumber }, { merge: true });
 
-        if (autoRepeatEnabled && scheduleId) {
+        if (autoRepeatEnabled && scheduleId && nextDateTime) {
+          const nextMatchNumber = newMatchNumber + 1;
+          createdNextDisplayId = `#${nextMatchNumber.toString().padStart(3, '0')}`;
+          const nextMatchRef = doc(collection(db, 'matches'));
+          const nextMatchPayload = buildMatchPayload(matchData, nextDateTime, nextMatchNumber, {
+            scheduleId,
+            autoRepeatEnabled: true,
+            intervalDays: 1,
+            sourceMatchId: newMatchRef.id,
+            gamesList,
+          });
+          transaction.set(nextMatchRef, nextMatchPayload);
+          transaction.set(counterRef, { matchCount: nextMatchNumber }, { merge: true });
+
           const schedRef = doc(db, 'autoMatchSchedules', scheduleId);
           const schedPayload = buildAutoSchedulePayload(
             scheduleId,
             matchData,
-            matchForm.time,
+            nextDateTime,
             true,
             1,
             gamesList
           );
           schedPayload.createdAt = serverTimestamp();
-          schedPayload.lastSpawnedMatchId = newMatchRef.id;
+          schedPayload.lastSpawnedMatchId = nextMatchRef.id;
           transaction.set(schedRef, schedPayload);
+        } else {
+          transaction.set(counterRef, { matchCount: newMatchNumber }, { merge: true });
         }
       });
 
       setFormFeedback({
         type: 'success',
-        text: autoRepeatEnabled
-          ? 'Match created & Auto Next-Date Schedule activated!'
+        text: autoRepeatEnabled && nextDateTime
+          ? `Match published for ${formatMatchTime(matchForm.time)} & Next-Date Match (${createdNextDisplayId}) auto-created for ${formatMatchTime(nextDateTime)}!`
           : 'Match created & published successfully!',
       });
       setTimeout(() => onPageChange(backTargetPage), 650);

@@ -85,6 +85,7 @@ export default function AdminEditMatch({ onPageChange, staffProfile }: AdminEdit
   const [uploadProgress, setUploadProgress] = useState(0);
   const [formFeedback, setFormFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [originalTime, setOriginalTime] = useState('');
+  const [originalAutoRepeat, setOriginalAutoRepeat] = useState(false);
   const [scheduleId, setScheduleId] = useState('');
   const [autoRepeatEnabled, setAutoRepeatEnabled] = useState(false);
   const [spawnNewOnDateChange, setSpawnNewOnDateChange] = useState(true);
@@ -199,6 +200,7 @@ export default function AdminEditMatch({ onPageChange, staffProfile }: AdminEdit
           const mId = data.modeId || 'br_solo';
           const mDocId = data.modeDocId || `${gId}_${mId}`;
           setOriginalTime(data.time || '');
+          setOriginalAutoRepeat(Boolean(data.autoRepeatEnabled));
           setScheduleId(data.autoRepeatScheduleId || '');
           setAutoRepeatEnabled(Boolean(data.autoRepeatEnabled));
           setMatchForm({
@@ -461,6 +463,7 @@ export default function AdminEditMatch({ onPageChange, staffProfile }: AdminEdit
       await updateDoc(matchRef, updateData);
 
       const timeWasChanged = Boolean(originalTime && matchForm.time && matchForm.time !== originalTime);
+      const turnedAutoOn = Boolean(autoRepeatEnabled && !originalAutoRepeat);
       let spawnedMessage = '';
 
       if (resolvedScheduleId) {
@@ -475,8 +478,10 @@ export default function AdminEditMatch({ onPageChange, staffProfile }: AdminEdit
         await setDoc(doc(db, 'autoMatchSchedules', resolvedScheduleId), schedPayload, { merge: true });
       }
 
-      if (timeWasChanged && spawnNewOnDateChange) {
-        const targetSpawnTime = computeDateChangeSpawnTime(matchForm.time, matchForm.status, 1);
+      if ((timeWasChanged && spawnNewOnDateChange) || turnedAutoOn) {
+        const targetSpawnTime = timeWasChanged
+          ? computeDateChangeSpawnTime(matchForm.time, matchForm.status, 1)
+          : shiftLocalDateTime(matchForm.time, 1);
         const sameTimeSnap = await getDocs(
           query(collection(db, 'matches'), where('time', '==', targetSpawnTime))
         );

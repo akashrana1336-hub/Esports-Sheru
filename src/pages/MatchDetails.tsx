@@ -24,6 +24,7 @@ import { doc, onSnapshot, getDoc } from 'firebase/firestore';
 import SafeImage from '../components/SafeImage';
 import AppCurrencyBadge from '../components/AppCurrencyBadge';
 import { useBranding } from '../context/BrandingContext';
+import { parseLocalDateTime } from '../utils/autoMatchScheduler';
 
 interface MatchDetailsProps {
   user: User | null;
@@ -39,7 +40,7 @@ function GoldenCoinIcon({ size = 16 }: { size?: number }) {
 function formatMatchSchedule(timeStr?: string) {
   if (!timeStr) return '21/08/2026 at 08:40 AM';
   try {
-    const d = new Date(timeStr);
+    const d = parseLocalDateTime(timeStr) || new Date(timeStr);
     if (isNaN(d.getTime())) {
       return timeStr;
     }

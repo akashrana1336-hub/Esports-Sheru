@@ -1,7 +1,9 @@
+import { parseLocalDateTime } from './autoMatchScheduler';
+
 export const formatMatchTime = (dateString: string) => {
   if (!dateString) return '';
   try {
-    const date = new Date(dateString);
+    const date = parseLocalDateTime(dateString) || new Date(dateString);
     if (isNaN(date.getTime())) return dateString;
 
     const time = date.toLocaleTimeString([], {
@@ -14,7 +16,7 @@ export const formatMatchTime = (dateString: string) => {
     const month = date.toLocaleString('en-US', { month: 'short' }).toUpperCase();
     
     return `${time} | ${day} ${month}`;
-  } catch (e) {
+  } catch {
     return dateString;
   }
 };
