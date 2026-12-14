@@ -1,11 +1,9 @@
-<div align="center">
+# Sheru Esports
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Competitive mobile esports tournament platform powered by React, Vite, Express, and Firebase.
 
-  <h1>Built with AI Studio</h2>
-
-  <p>The fastest path from prompt to production with Gemini.</p>
-
-  <a href="https://aistudio.google.com/apps">Start building</a>
-
-</div>
+## Features
+- Daily Battle Royale, Clash Squad, and Lone Wolf custom room tournaments
+- Wallet management with ZapUPI deposits, withdrawals, gift cards, and referral rewards
+- Real-time notifications for deposits, withdrawals, Room ID & Password announcements, match results, refunds, and admin broadcasts
+- Installable Web App (PWA) with live browser/status-bar notifications and service worker support

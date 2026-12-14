@@ -1,0 +1,528 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net - Deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.uid == "GPKoi6Urg4gAHDsqyH4ohwrtgCn1" ||
+        (
+          request.auth.token.email_verified == true &&
+          request.auth.token.email == "akashrana1736@gmail.com"
+        )
+      );
+    }
+
+    function isStaff() {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/staff/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.get('isActive', false) == true;
+    }
+
+    function hasStaffPerm(perm) {
+      return isStaff() &&
+             get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.get('permissions', {}).get(perm, false) == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isNotBanned() {
+      return isSignedIn() && (
+        isAdmin() ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isBanned', false) == false
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidStaff(data) {
+      return data.keys().hasAll(['uid', 'email', 'username', 'roleLabel', 'isActive', 'permissions']) &&
+             data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.email is string && data.email.size() <= 200 &&
+             data.username is string && data.username.size() <= 120 &&
+             data.roleLabel is string && data.roleLabel.size() >= 1 && data.roleLabel.size() <= 60 &&
+             data.isActive is bool &&
+             data.permissions is map;
+    }
+
+    function isValidGameMode(data) {
+      return data.keys().hasAll(['id', 'gameId', 'title', 'image']) &&
+             data.id is string && data.id.size() <= 100 &&
+             data.gameId is string && data.gameId.size() <= 50 &&
+             data.title is string && data.title.size() <= 100 &&
+             data.image is string && data.image.size() <= 350000;
+    }
+
+    function isValidGame(data) {
+      return data.keys().hasAll(['title', 'image']) &&
+             data.title is string && data.title.size() <= 100 &&
+             data.image is string && data.image.size() <= 350000;
+    }
+
+    function isValidPaymentGateway(data) {
+      return data.keys().hasAll(['name', 'isActive']) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.isActive is bool &&
+             (!('id' in data) || (data.id is string && data.id.size() <= 64)) &&
+             (!('apiKey' in data) || (data.apiKey is string && data.apiKey.size() <= 500)) &&
+             (!('secretKey' in data) || (data.secretKey is string && data.secretKey.size() <= 500)) &&
+             (!('merchantId' in data) || (data.merchantId is string && data.merchantId.size() <= 200)) &&
+             (!('webhookSecret' in data) || (data.webhookSecret is string && data.webhookSecret.size() <= 500)) &&
+             (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 120));
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['title', 'message', 'type', 'audience']) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 800 &&
+             data.type in ['deposit', 'withdrawal', 'win', 'refund', 'reward', 'room_creds', 'tournament', 'offer', 'wallet', 'fairplay', 'alert'] &&
+             data.audience in ['all', 'match', 'user'] &&
+             (!('amount' in data) || (data.amount is number && data.amount >= 0 && data.amount <= 10000000)) &&
+             (!('targetUserId' in data) || (data.targetUserId is string && data.targetUserId.size() <= 128)) &&
+             (!('targetUsername' in data) || (data.targetUsername is string && data.targetUsername.size() <= 120)) &&
+             (!('targetMatchId' in data) || (data.targetMatchId is string && data.targetMatchId.size() <= 128)) &&
+             (!('targetMatchTitle' in data) || (data.targetMatchTitle is string && data.targetMatchTitle.size() <= 200)) &&
+             (!('actionPage' in data) || (data.actionPage is string && data.actionPage.size() <= 80)) &&
+             (!('actionUrl' in data) || (data.actionUrl is string && data.actionUrl.size() <= 500)) &&
+             (!('actionText' in data) || (data.actionText is string && data.actionText.size() <= 80)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 350000)) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128)) &&
+             (!('createdAtMs' in data) || data.createdAtMs is number) &&
+             (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 50));
+    }
+
+    function isValidIpLimit(data) {
+      return (!('ip' in data) || (data.ip is string && data.ip.size() <= 128)) &&
+             (!('ipMasked' in data) || (data.ipMasked is string && data.ipMasked.size() <= 128)) &&
+             (!('ipDocId' in data) || (data.ipDocId is string && data.ipDocId.size() <= 128)) &&
+             (!('accountCount' in data) || (data.accountCount is int && data.accountCount >= 0)) &&
+             (!('allowUnlimited' in data) || data.allowUnlimited is bool) &&
+             (!('isBlocked' in data) || data.isBlocked is bool) &&
+             (!('pendingRequest' in data) || (data.pendingRequest in ['none', 'pending', 'approved', 'rejected']));
+    }
+
+    function isValidIpAccessRequest(data) {
+      return (!('ip' in data) || (data.ip is string && data.ip.size() <= 128)) &&
+             (!('ipMasked' in data) || (data.ipMasked is string && data.ipMasked.size() <= 128)) &&
+             (!('ipDocId' in data) || (data.ipDocId is string && data.ipDocId.size() <= 128)) &&
+             (!('status' in data) || (data.status in ['pending', 'approved', 'rejected'])) &&
+             (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300));
+    }
+
+    // --- Specific Collection Rules ---
+
+    // Staff Registry: Managed strictly by Primary Admin; users can only read their own record
+    match /staff/{staffId} {
+      allow get: if isValidId(staffId) && (isAdmin() || isOwner(staffId));
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(staffId) && isValidStaff(request.resource.data) && staffId != "GPKoi6Urg4gAHDsqyH4ohwrtgCn1";
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    // Game Modes: Dynamic game mode configurations
+    match /gameModes/{modeId} {
+      allow get: if isSignedIn() && isValidId(modeId);
+      allow list: if isSignedIn();
+      allow create, update: if (isAdmin() || hasStaffPerm('manageContent')) && isValidId(modeId) && isValidGameMode(request.resource.data);
+      allow delete: if (isAdmin() || hasStaffPerm('manageContent')) && isValidId(modeId);
+    }
+
+    // Users: Profiles, DP, referral tracking, IP audit metadata, saved bank/UPI, and wallet balances
+    match /users/{userId} {
+      function isValidUser(data) {
+        return data.keys().hasAll(['username', 'email', 'wallet']) &&
+               data.username is string && data.username.size() <= 100 &&
+               data.email is string && data.email.size() <= 200 &&
+               data.wallet is map &&
+               (!('registrationIp' in data) || (data.registrationIp is string && data.registrationIp.size() <= 128)) &&
+               (!('lastIp' in data) || (data.lastIp is string && data.lastIp.size() <= 128)) &&
+               (!('ipDocId' in data) || (data.ipDocId is string && data.ipDocId.size() <= 128));
+      }
+      function isClaimingOwnReferral() {
+        return isSignedIn() &&
+               userId != request.auth.uid &&
+               get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('referralClaimed', false) == false &&
+               getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('referralClaimed', false) == true;
+      }
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn();
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUser(request.resource.data) && (
+        (
+          request.resource.data.get('isAdmin', false) == false &&
+          request.resource.data.get('isBanned', false) == false
+        ) || isAdmin()
+      );
+      allow update: if isValidId(userId) && (
+        isAdmin() ||
+        (
+          hasStaffPerm('manageUsers') &&
+          resource.data.get('isAdmin', false) == false &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'isBanned', 'hideFromLeaderboard', 'wallet', 'stats', 'ign', 'gameIGNs'
+          ])
+        ) || (
+          hasStaffPerm('manageWithdrawals') &&
+          resource.data.get('isAdmin', false) == false &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wallet']) &&
+          request.resource.data.wallet is map &&
+          request.resource.data.wallet.get('deposit', 0) == resource.data.wallet.get('deposit', 0) &&
+          request.resource.data.wallet.get('bonus', 0) == resource.data.wallet.get('bonus', 0) &&
+          request.resource.data.wallet.get('winnings', 0) >= resource.data.wallet.get('winnings', 0)
+        ) || (
+          hasStaffPerm('manageMatches') &&
+          resource.data.get('isAdmin', false) == false &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wallet', 'stats'])
+        ) || (
+          isOwner(userId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'username',
+            'phone',
+            'photoURL',
+            'referralCode',
+            'wallet',
+            'stats',
+            'isKycVerified',
+            'referredBy',
+            'referralClaimed',
+            'referralPromptShown',
+            'deviceId',
+            'fcmEnabled',
+            'notificationsEnabled',
+            'ign',
+            'gameIGNs',
+            'savedBankDetails',
+            'savedUpiId',
+            'lastClaimedGiftCard'
+          ]) &&
+          (
+            !('photoURL' in request.resource.data.diff(resource.data).affectedKeys()) ||
+            (request.resource.data.photoURL is string && request.resource.data.photoURL.size() <= 350000)
+          ) &&
+          (
+            !('referredBy' in request.resource.data.diff(resource.data).affectedKeys()) ||
+            (
+              resource.data.get('referredBy', null) == null &&
+              (
+                request.resource.data.referredBy == null ||
+                (request.resource.data.referredBy is string && request.resource.data.referredBy.size() <= 100)
+              )
+            )
+          ) &&
+          (
+            !('referralPromptShown' in request.resource.data.diff(resource.data).affectedKeys()) ||
+            request.resource.data.referralPromptShown is bool
+          ) &&
+          (
+            !('savedBankDetails' in request.resource.data.diff(resource.data).affectedKeys()) ||
+            request.resource.data.savedBankDetails == null ||
+            (
+              request.resource.data.savedBankDetails is map &&
+              request.resource.data.savedBankDetails.keys().hasAll(['accountHolder', 'bankName', 'accountNumber', 'ifscCode']) &&
+              request.resource.data.savedBankDetails.accountHolder is string &&
+              request.resource.data.savedBankDetails.accountHolder.size() <= 120 &&
+              request.resource.data.savedBankDetails.bankName is string &&
+              request.resource.data.savedBankDetails.bankName.size() <= 120 &&
+              request.resource.data.savedBankDetails.accountNumber is string &&
+              request.resource.data.savedBankDetails.accountNumber.size() <= 40 &&
+              request.resource.data.savedBankDetails.ifscCode is string &&
+              request.resource.data.savedBankDetails.ifscCode.size() <= 20
+            )
+          ) &&
+          (
+            !('savedUpiId' in request.resource.data.diff(resource.data).affectedKeys()) ||
+            (request.resource.data.savedUpiId is string && request.resource.data.savedUpiId.size() <= 120)
+          )
+        ) || (
+          isClaimingOwnReferral() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wallet']) &&
+          request.resource.data.wallet is map &&
+          request.resource.data.wallet.get('winnings', 0) == resource.data.wallet.get('winnings', 0) &&
+          request.resource.data.wallet.get('deposit', 0) >= resource.data.wallet.get('deposit', 0) &&
+          request.resource.data.wallet.get('bonus', 0) >= resource.data.wallet.get('bonus', 0) &&
+          request.resource.data.wallet.get('deposit', 0) - resource.data.wallet.get('deposit', 0) <= 1000 &&
+          request.resource.data.wallet.get('bonus', 0) - resource.data.wallet.get('bonus', 0) <= 1000
+        )
+      );
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    // Gift Cards: Promo / Gift Card codes created by Admin/Content Staff and redeemed once per user
+    match /giftCards/{cardId} {
+      allow get: if isSignedIn() && isValidId(cardId);
+      allow list, create, delete: if isAdmin() || hasStaffPerm('manageContent');
+      allow update: if isAdmin() || hasStaffPerm('manageContent') || (
+        isNotBanned() &&
+        isValidId(cardId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'redeemedBy']) &&
+        resource.data.get('isActive', false) == true &&
+        resource.data.get('usedCount', 0) < resource.data.get('maxUses', 1) &&
+        !(request.auth.uid in resource.data.get('redeemedBy', [])) &&
+        request.resource.data.usedCount == resource.data.get('usedCount', 0) + 1 &&
+        request.resource.data.redeemedBy is list &&
+        request.resource.data.redeemedBy.size() == resource.data.get('redeemedBy', []).size() + 1 &&
+        request.auth.uid in request.resource.data.redeemedBy
+      );
+    }
+
+    // Games: List of supported games
+    match /games/{gameId} {
+      allow get: if isSignedIn() && isValidId(gameId);
+      allow list: if isSignedIn();
+      allow create, update: if (isAdmin() || hasStaffPerm('manageContent')) && isValidId(gameId) && isValidGame(request.resource.data);
+      allow delete: if (isAdmin() || hasStaffPerm('manageContent')) && isValidId(gameId);
+    }
+
+    // Game Rules: Detailed rules & fair play sections managed by Admin/Content Staff
+    match /gameRules/{ruleId} {
+      allow get: if isSignedIn() && isValidId(ruleId);
+      allow list: if isSignedIn();
+      allow write: if (isAdmin() || hasStaffPerm('manageContent')) && isValidId(ruleId);
+    }
+
+    // Matches: Tournament / match instances
+    match /matches/{matchId} {
+      allow get: if isSignedIn() && isValidId(matchId);
+      allow list: if isSignedIn();
+      allow create, delete: if (isAdmin() || hasStaffPerm('manageMatches')) && isValidId(matchId);
+      allow update: if isSignedIn() && isValidId(matchId) && (
+        isAdmin() ||
+        hasStaffPerm('manageMatches') ||
+        (isNotBanned() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['players', 'playersCount']))
+      );
+    }
+
+    // Registrations: Player entries into matches
+    match /registrations/{registrationId} {
+      allow get: if isSignedIn() && isValidId(registrationId) && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin() ||
+        hasStaffPerm('manageMatches') ||
+        hasStaffPerm('manageUsers')
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin() ||
+        hasStaffPerm('manageMatches') ||
+        hasStaffPerm('manageUsers')
+      );
+      allow create: if isNotBanned() && isValidId(registrationId) && request.resource.data.userId == request.auth.uid;
+      allow update: if isValidId(registrationId) && (
+        isAdmin() ||
+        hasStaffPerm('manageMatches') ||
+        (isNotBanned() && isOwner(resource.data.userId) && request.resource.data.userId == resource.data.userId)
+      );
+      allow delete: if isValidId(registrationId) && (
+        isAdmin() ||
+        hasStaffPerm('manageMatches') ||
+        (isSignedIn() && resource.data.userId == request.auth.uid)
+      );
+    }
+
+    // Transactions: Financial audit trail (Withdrawals & ZapUPI pending deposits validated cleanly)
+    match /transactions/{transactionId} {
+      allow get: if isSignedIn() && isValidId(transactionId) && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin() ||
+        hasStaffPerm('manageWithdrawals')
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        hasStaffPerm('manageWithdrawals') ||
+        resource.data.userId == request.auth.uid ||
+        resource.data.type == 'win'
+      );
+      allow create: if isSignedIn() && isValidId(transactionId) && (
+        isAdmin() ||
+        hasStaffPerm('manageWithdrawals') ||
+        hasStaffPerm('manageUsers') ||
+        (
+          hasStaffPerm('manageMatches') &&
+          request.resource.data.type in ['win', 'refund']
+        ) ||
+        (
+          isNotBanned() &&
+          request.resource.data.userId == request.auth.uid &&
+          request.resource.data.amount is number &&
+          request.resource.data.amount > 0 &&
+          request.resource.data.amount <= 1000000 &&
+          request.resource.data.type in ['withdraw', 'withdrawal', 'entry', 'deposit', 'gift_card'] &&
+          (!(request.resource.data.type in ['withdraw', 'withdrawal']) || request.resource.data.status == 'pending') &&
+          (request.resource.data.get('gateway', '') != 'zapupi' || request.resource.data.status == 'pending')
+        ) ||
+        (
+          isNotBanned() &&
+          request.resource.data.type == 'bonus' &&
+          request.resource.data.status == 'completed' &&
+          request.resource.data.amount is number &&
+          request.resource.data.amount > 0 &&
+          request.resource.data.amount <= 1000 &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('referralClaimed', false) == false &&
+          getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('referralClaimed', false) == true
+        )
+      );
+      allow update: if isValidId(transactionId) && (
+        isAdmin() ||
+        (
+          hasStaffPerm('manageWithdrawals') &&
+          resource.data.type in ['withdraw', 'withdrawal'] &&
+          request.resource.data.status in ['completed', 'failed'] &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt'])
+        ) ||
+        (
+          isNotBanned() &&
+          resource.data.userId == request.auth.uid &&
+          resource.data.type == 'deposit' &&
+          resource.data.get('gateway', '') == 'zapupi' &&
+          resource.data.status == 'pending' &&
+          request.resource.data.status == 'failed' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'title', 'updatedAt'])
+        )
+      );
+      allow delete: if false;
+    }
+
+    // App Settings: Public webapp_config for /download website; signed-in read for others; Admin-only write
+    match /appSettings/{settingId} {
+      allow get: if isValidId(settingId) && (isSignedIn() || settingId == 'webapp_config');
+      allow list: if isSignedIn();
+      allow write: if isAdmin() && isValidId(settingId);
+    }
+
+    // Banners: Promotional banners (Admin or Content Staff)
+    match /banners/{bannerId} {
+      allow get: if isSignedIn() && isValidId(bannerId);
+      allow list: if isSignedIn();
+      allow write: if (isAdmin() || hasStaffPerm('manageContent')) && isValidId(bannerId);
+    }
+
+    // Match Results: Declared winners and scores (Admin or Match Staff)
+    match /matchResults/{matchId} {
+      allow get: if isSignedIn() && isValidId(matchId);
+      allow list: if isSignedIn();
+      allow write: if (isAdmin() || hasStaffPerm('manageMatches')) && isValidId(matchId);
+    }
+
+    // Payment Settings: Gateway configurations (Admin-only write/full read; active gateway public-safe read)
+    match /paymentSettings/{gatewayId} {
+      allow get: if (isAdmin() || (isSignedIn() && resource.data.isActive == true)) && isValidId(gatewayId);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.isActive == true);
+      allow create: if isAdmin() && isValidId(gatewayId) && isValidPaymentGateway(request.resource.data);
+      allow update: if isAdmin() && isValidId(gatewayId) && (
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isActive', 'updatedAt']) ||
+        isValidPaymentGateway(request.resource.data)
+      );
+      allow delete: if isAdmin() && isValidId(gatewayId);
+    }
+
+    // Notifications: Event, match, financial, and admin/staff alerts
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && (
+        isAdmin() ||
+        hasStaffPerm('manageNotifications') ||
+        hasStaffPerm('manageMatches') ||
+        resource.data.audience == 'all' ||
+        resource.data.audience == 'match' ||
+        resource.data.targetUserId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        hasStaffPerm('manageNotifications') ||
+        hasStaffPerm('manageMatches') ||
+        resource.data.audience == 'all' ||
+        resource.data.audience == 'match' ||
+        resource.data.targetUserId == request.auth.uid
+      );
+      allow create: if isValidId(notificationId) && isValidNotification(request.resource.data) && (
+        isAdmin() ||
+        hasStaffPerm('manageNotifications') ||
+        (
+          hasStaffPerm('manageMatches') &&
+          request.resource.data.type in ['room_creds', 'tournament', 'refund', 'win']
+        ) ||
+        (
+          hasStaffPerm('manageWithdrawals') &&
+          request.resource.data.type in ['withdrawal', 'refund']
+        ) ||
+        (
+          hasStaffPerm('manageUsers') &&
+          request.resource.data.type in ['wallet', 'fairplay', 'alert']
+        ) ||
+        (
+          isNotBanned() &&
+          request.resource.data.audience == 'user' &&
+          request.resource.data.targetUserId == request.auth.uid &&
+          request.resource.data.type in ['deposit', 'withdrawal', 'tournament', 'reward', 'offer', 'wallet', 'alert']
+        ) ||
+        (
+          isNotBanned() &&
+          request.resource.data.audience == 'user' &&
+          request.resource.data.type in ['reward', 'offer', 'wallet'] &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('referralClaimed', false) == false &&
+          getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('referralClaimed', false) == true
+        )
+      );
+      allow update: if isValidId(notificationId) && (
+        isAdmin() ||
+        hasStaffPerm('manageNotifications') ||
+        (
+          isSignedIn() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']) &&
+          request.resource.data.readBy is list &&
+          request.resource.data.readBy.size() <= 2000 &&
+          request.auth.uid in request.resource.data.readBy
+        )
+      );
+      allow delete: if (isAdmin() || hasStaffPerm('manageNotifications')) && isValidId(notificationId);
+    }
+
+    // Legacy/Mirror support for tournaments
+    match /tournaments/{tournamentId} {
+      allow get: if isSignedIn() && isValidId(tournamentId);
+      allow list: if isSignedIn();
+      allow write: if (isAdmin() || hasStaffPerm('manageMatches')) && isValidId(tournamentId);
+    }
+
+    // Meta/Counters
+    match /meta/counters {
+      allow read, write: if isAdmin() || hasStaffPerm('manageMatches');
+    }
+
+    // Admins registry
+    match /admins/{adminId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Connectivity test doc
+    match /test/{docId} {
+      allow get: if isSignedIn();
+    }
+
+    // IP Limits: Server-tracked multi-account IP counters & Admin slot overrides (Admin-only client access)
+    match /ipLimits/{ipDocId} {
+      allow get: if isAdmin() && isValidId(ipDocId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(ipDocId) && isValidIpLimit(request.resource.data);
+      allow delete: if isAdmin() && isValidId(ipDocId);
+    }
+
+    // IP Access Requests: User requests for >2 accounts on one IP (Admin-only client access)
+    match /ipAccessRequests/{requestId} {
+      allow get: if isAdmin() && isValidId(requestId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(requestId) && isValidIpAccessRequest(request.resource.data);
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+  }
+}

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>Sheru Esports - Competitive Mobile Tournaments</title>
+    <meta name="description" content="Official Sheru Esports tournament arena. Join daily BR, Clash Squad, and Lone Wolf custom rooms with instant winnings and verified fair play." />
+    <meta property="og:title" content="Sheru Esports - Competitive Mobile Tournaments" />
+    <meta property="og:description" content="Enter verified custom room tournaments, claim instant referral bonuses, and track live leaderboards." />
+    <meta property="og:image" content="/assets/aistudio/Sheru_Esports_Free_Fire_India_Tournament_Poster_af20a7fe.png" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" type="image/png" href="/pwa-192x192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#07080d" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="SheruEsports" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <style>
+      html, body {
+        background-color: #07080d;
+        margin: 0;
+        padding: 0;
+      }
+      @keyframes sheruBarPulse {
+        0% { transform: translateX(-60%); }
+        100% { transform: translateX(160%); }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <!-- Pre-React Branded Splash -->
+      <div style="position:fixed;inset:0;background:radial-gradient(circle at 50% 30%,rgba(245,158,11,0.14),#07080d 65%);display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;font-family:'Plus Jakarta Sans',sans-serif;">
+        <img src="/assets/aistudio/66816a4c-48dd-4e0d-9d7d-d6484a7f52a2_d34d1b76.png" alt="Sheru Esports" style="width:92px;height:92px;border-radius:24px;object-fit:cover;border:1px solid rgba(245,158,11,0.35);box-shadow:0 16px 40px rgba(0,0,0,0.6);" />
+        <div style="margin-top:16px;font-weight:800;font-size:18px;letter-spacing:0.06em;text-transform:uppercase;">Sheru Esports</div>
+        <div style="margin-top:14px;width:132px;height:3px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;">
+          <div style="width:45%;height:100%;border-radius:999px;background:linear-gradient(90deg,#f59e0b,#ef4444);animation:sheruBarPulse 1.1s ease-in-out infinite alternate;"></div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

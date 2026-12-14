@@ -1,0 +1,464 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User profile and balance information",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "referralCode": { "type": "string" },
+        "wallet": {
+          "type": "object",
+          "properties": {
+            "deposit": { "type": "number" },
+            "winnings": { "type": "number" },
+            "bonus": { "type": "number" }
+          }
+        },
+        "isKycVerified": { "type": "boolean" },
+        "stats": {
+          "type": "object",
+          "properties": {
+            "matchesPlayed": { "type": "number" },
+            "totalKills": { "type": "number" },
+            "totalWinnings": { "type": "number" }
+          }
+        },
+        "referredBy": { "type": "string" },
+        "referralClaimed": { "type": "boolean" },
+        "referralPromptShown": { "type": "boolean" },
+        "deviceId": { "type": "string" },
+        "registrationIp": { "type": "string", "maxLength": 128 },
+        "lastIp": { "type": "string", "maxLength": 128 },
+        "ipDocId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "email", "wallet"]
+    },
+    "AppSettings": {
+      "title": "App Settings",
+      "description": "Global application configuration",
+      "type": "object",
+      "properties": {
+        "referral": {
+          "type": "object",
+          "properties": {
+            "baseUrl": { "type": "string" },
+            "perReferralReward": { "type": "number" },
+            "rewardType": { "type": "string", "enum": ["deposit", "bonus", "both"] },
+            "depositPercentage": { "type": "number" },
+            "bonusPercentage": { "type": "number" },
+            "newUserReward": { "type": "number" }
+          }
+        },
+        "support": {
+          "type": "object",
+          "properties": {
+            "whatsapp": { "type": "string" },
+            "telegram": { "type": "string" },
+            "email": { "type": "string" }
+          }
+        },
+        "walletLimits": {
+          "type": "object",
+          "properties": {
+            "minDeposit": { "type": "number" },
+            "maxDeposit": { "type": "number" },
+            "minWithdraw": { "type": "number" },
+            "maxWithdraw": { "type": "number" }
+          }
+        },
+        "loginPopup": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "title": { "type": "string" },
+            "message": { "type": "string" },
+            "imageUrl": { "type": "string" },
+            "buttonText": { "type": "string" },
+            "actionUrl": { "type": "string" },
+            "updatedAt": { "type": "number" }
+          }
+        },
+        "socialMedia": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "instagram": { "type": "string" },
+            "instagramEnabled": { "type": "boolean" },
+            "youtube": { "type": "string" },
+            "youtubeEnabled": { "type": "boolean" },
+            "telegram": { "type": "string" },
+            "telegramEnabled": { "type": "boolean" },
+            "whatsappChannel": { "type": "string" },
+            "whatsappChannelEnabled": { "type": "boolean" },
+            "discord": { "type": "string" },
+            "discordEnabled": { "type": "boolean" },
+            "facebook": { "type": "string" },
+            "facebookEnabled": { "type": "boolean" },
+            "x": { "type": "string" },
+            "xEnabled": { "type": "boolean" }
+          }
+        },
+        "maintenance": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "title": { "type": "string" },
+            "message": { "type": "string" },
+            "imageUrl": { "type": "string" },
+            "buttonText": { "type": "string" },
+            "actionUrl": { "type": "string" },
+            "updatedAt": { "type": "number" }
+          }
+        },
+        "securityIp": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "maxAccountsPerIp": { "type": "number" },
+            "updatedAt": { "type": "string", "format": "date-time" }
+          }
+        },
+        "webappConfig": {
+          "type": "object",
+          "properties": {
+            "appName": { "type": "string" },
+            "shortName": { "type": "string" },
+            "packageId": { "type": "string" },
+            "versionName": { "type": "string" },
+            "versionCode": { "type": "number" },
+            "appUrl": { "type": "string" },
+            "engine": { "type": "string", "enum": ["twa_customtabs", "webview"] },
+            "display": { "type": "string", "enum": ["standalone", "fullscreen"] },
+            "orientation": { "type": "string", "enum": ["portrait", "default"] },
+            "enableNotifications": { "type": "boolean" },
+            "publishToUsers": { "type": "boolean" },
+            "hostedApkUrl": { "type": "string" },
+            "sha256Fingerprint": { "type": "string" },
+            "updatedAt": { "type": "number" }
+          }
+        }
+      }
+    },
+    "Banner": {
+      "title": "Banner",
+      "description": "Promotional banner managed by Admin",
+      "type": "object",
+      "properties": {
+        "imageUrl": { "type": "string" },
+        "redirectUrl": { "type": "string" },
+        "type": { "type": "string" },
+        "order": { "type": "number" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["imageUrl"]
+    },
+    "AppNotification": {
+      "title": "App Notification",
+      "description": "Real-time user, match, financial, and admin broadcast notification",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 800 },
+        "type": {
+          "type": "string",
+          "enum": ["deposit", "withdrawal", "win", "refund", "reward", "room_creds", "tournament", "offer", "wallet", "fairplay", "alert"]
+        },
+        "audience": { "type": "string", "enum": ["all", "match", "user"] },
+        "amount": { "type": "number" },
+        "targetMatchId": { "type": "string", "maxLength": 128 },
+        "targetMatchTitle": { "type": "string", "maxLength": 200 },
+        "targetUserId": { "type": "string", "maxLength": 128 },
+        "targetUsername": { "type": "string", "maxLength": 120 },
+        "actionPage": { "type": "string", "maxLength": 80 },
+        "actionUrl": { "type": "string", "maxLength": 500 },
+        "actionText": { "type": "string", "maxLength": 80 },
+        "imageUrl": { "type": "string", "maxLength": 350000 },
+        "readBy": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["title", "message", "type", "audience"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Financial transaction record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string", "enum": ["deposit", "withdraw", "withdrawal", "win", "entry", "refund", "bonus", "referral", "gift_card"] },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["completed", "pending", "failed"] },
+        "gateway": { "type": "string" },
+        "paymentId": { "type": "string" },
+        "utr": { "type": "string" },
+        "matchId": { "type": "string" },
+        "title": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "amount", "status", "createdAt"]
+    },
+    "Game": {
+      "title": "Game",
+      "description": "Game category",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "image": { "type": "string" },
+        "players": { "type": "number" }
+      },
+      "required": ["title", "image"]
+    },
+    "Tournament": {
+      "title": "Tournament",
+      "description": "Match or tournament details",
+      "type": "object",
+      "properties": {
+        "gameId": { "type": "string" },
+        "gameName": { "type": "string" },
+        "modeDocId": { "type": "string" },
+        "title": { "type": "string" },
+        "image": { "type": "string" },
+        "entryFee": { "type": "number" },
+        "prizePool": { "type": "number" },
+        "perKill": { "type": "number" },
+        "time": { "type": "string" },
+        "totalSlots": { "type": "number" },
+        "filledSlots": { "type": "number" },
+        "map": { "type": "string" },
+        "perspective": { "type": "string" }
+      },
+      "required": ["gameId", "title", "entryFee", "totalSlots"]
+    },
+    "Registration": {
+      "title": "Registration",
+      "description": "A user's registration for a specific tournament",
+      "type": "object",
+      "properties": {
+        "tournamentId": { "type": "string" },
+        "userId": { "type": "string" },
+        "ign": { "type": "string" },
+        "slot": { "type": "number" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tournamentId", "userId", "ign", "slot"]
+    },
+    "GameRule": {
+      "title": "Game Rule",
+      "description": "Rules for different game types",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string" },
+        "rules": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "required": ["type", "rules"]
+    },
+    "GameMode": {
+      "title": "Game Mode",
+      "description": "Dynamic game mode configuration",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "gameId": { "type": "string" },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "image": { "type": "string" },
+        "category": { "type": "string" },
+        "order": { "type": "number" }
+      },
+      "required": ["id", "gameId", "title", "image"]
+    },
+    "PaymentGateway": {
+      "title": "Payment Gateway",
+      "description": "Configuration for a single payment gateway",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "apiKey": { "type": "string" },
+        "secretKey": { "type": "string" },
+        "merchantId": { "type": "string" },
+        "webhookSecret": { "type": "string" },
+        "upiId": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "isActive"]
+    },
+    "GiftCard": {
+      "title": "Gift Card",
+      "description": "Redeemable promo or gift card created by Admin",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "amount": { "type": "number" },
+        "walletType": { "type": "string", "enum": ["deposit", "bonus"] },
+        "maxUses": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "redeemedBy": { "type": "array", "items": { "type": "string" } },
+        "isActive": { "type": "boolean" },
+        "title": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "amount", "walletType", "maxUses", "usedCount", "isActive"]
+    },
+    "IpLimit": {
+      "title": "IP Limit Record",
+      "description": "Tracks registrations per IP address and Admin-granted extra account slots",
+      "type": "object",
+      "properties": {
+        "ip": { "type": "string", "maxLength": 128 },
+        "ipMasked": { "type": "string", "maxLength": 128 },
+        "ipDocId": { "type": "string", "maxLength": 128 },
+        "accountCount": { "type": "number" },
+        "accountUids": { "type": "array", "items": { "type": "string" } },
+        "usernames": { "type": "array", "items": { "type": "string" } },
+        "emails": { "type": "array", "items": { "type": "string" } },
+        "extraSlotsApproved": { "type": "number" },
+        "allowUnlimited": { "type": "boolean" },
+        "isBlocked": { "type": "boolean" },
+        "pendingRequest": { "type": "string", "enum": ["none", "pending", "approved", "rejected"] },
+        "lastUserAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ipDocId", "accountCount"]
+    },
+    "IpAccessRequest": {
+      "title": "IP Access Request",
+      "description": "User permission requests submitted when exceeding max accounts per IP",
+      "type": "object",
+      "properties": {
+        "ip": { "type": "string", "maxLength": 128 },
+        "ipMasked": { "type": "string", "maxLength": 128 },
+        "ipDocId": { "type": "string", "maxLength": 128 },
+        "requestedEmail": { "type": "string", "maxLength": 200 },
+        "requestedUsername": { "type": "string", "maxLength": 100 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "accountCount": { "type": "number" },
+        "maxAllowed": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ipDocId", "reason", "status"]
+    },
+    "StaffMember": {
+      "title": "Staff Member",
+      "description": "Authorized tournament/operations staff member assigned by Primary Admin with granular RBAC permissions",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "username": { "type": "string", "maxLength": 120 },
+        "roleLabel": { "type": "string", "maxLength": 60 },
+        "isActive": { "type": "boolean" },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "viewDashboard": { "type": "boolean" },
+            "manageMatches": { "type": "boolean" },
+            "manageUsers": { "type": "boolean" },
+            "manageWithdrawals": { "type": "boolean" },
+            "manageNotifications": { "type": "boolean" },
+            "manageContent": { "type": "boolean" }
+          }
+        },
+        "assignedBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "username", "roleLabel", "isActive", "permissions"]
+    }
+  },
+  "firestore": {
+    "/giftCards/{cardId}": {
+      "schema": "GiftCard",
+      "description": "Redeemable gift cards managed by Admin"
+    },
+    "/paymentSettings/{gatewayId}": {
+      "schema": "PaymentGateway",
+      "description": "Configurations for multiple payment gateways"
+    },
+    "/gameModes/{modeId}": {
+      "schema": "GameMode",
+      "description": "Dynamic game mode configurations"
+    },
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "Private user profiles"
+    },
+    "/games/{gameId}": {
+      "schema": "Game",
+      "description": "Public game categories"
+    },
+    "/matches/{matchId}": {
+      "schema": "Tournament",
+      "description": "Active and completed tournament matches"
+    },
+    "/matchResults/{matchId}": {
+      "schema": "object",
+      "description": "Declared match winners and kills breakdown"
+    },
+    "/tournaments/{tournamentId}": {
+      "schema": "Tournament",
+      "description": "Legacy mirror matches collection"
+    },
+    "/registrations/{registrationId}": {
+      "schema": "Registration",
+      "description": "Match entries"
+    },
+    "/transactions/{transactionId}": {
+      "schema": "Transaction",
+      "description": "Financial transaction history"
+    },
+    "/banners/{bannerId}": {
+      "schema": "Banner",
+      "description": "Admin-managed promotional banners"
+    },
+    "/notifications/{notificationId}": {
+      "schema": "AppNotification",
+      "description": "Admin push notifications & room alerts"
+    },
+    "/meta/counters": {
+      "schema": "object",
+      "description": "System-wide counters"
+    },
+    "/gameRules/{ruleId}": {
+      "schema": "GameRule",
+      "description": "Rules for various match types"
+    },
+    "/appSettings/{settingId}": {
+      "schema": "AppSettings",
+      "description": "Global application configuration including branding, security_ip, login_popup, maintenance, social_media, and referral_support"
+    },
+    "/admins/{adminId}": {
+      "schema": "object",
+      "description": "Admin role records managed by server/admin"
+    },
+    "/test/{docId}": {
+      "schema": "object",
+      "description": "Connectivity check document"
+    },
+    "/ipLimits/{ipDocId}": {
+      "schema": "IpLimit",
+      "description": "Per-IP registration counters, slot approvals, and block flags managed by backend API & Admin"
+    },
+    "/ipAccessRequests/{requestId}": {
+      "schema": "IpAccessRequest",
+      "description": "Multi-account permission requests awaiting Admin review"
+    },
+    "/staff/{staffId}": {
+      "schema": "StaffMember",
+      "description": "Authorized staff roles and granular permissions managed strictly by Primary Admin"
+    }
+  }
+}

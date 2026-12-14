@@ -1,0 +1,11 @@
+{
+  "projectId": "sheru-esports",
+  "appId": "1:859554208781:web:ca313ba758c12313c98944",
+  "apiKey": "AIzaSyB4bNXvvSLRSj6c2s6jXVBtGnxmHsGzWBA",
+  "authDomain": "sheru-esports.firebaseapp.com",
+  "databaseURL": "https://sheru-esports-default-rtdb.firebaseio.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "sheru-esports.firebasestorage.app",
+  "messagingSenderId": "859554208781",
+  "measurementId": "G-GRFZ3JVN7V"
+}
