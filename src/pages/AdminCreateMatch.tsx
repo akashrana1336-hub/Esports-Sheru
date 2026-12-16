@@ -74,6 +74,8 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
   const { duplicateId } = useParams();
   const [searchParams] = useSearchParams();
   const initialQueryGameId = searchParams.get('gameId') || 'freefire';
+  const initialQueryModeDocId = searchParams.get('modeDocId') || '';
+  const initialQueryAuto = searchParams.get('auto') === '1';
   const uid = auth.currentUser?.uid;
   const email = (auth.currentUser?.email || '').toLowerCase();
   const isOwnerAdmin = uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' || email === 'akashrana1736@gmail.com';
@@ -88,13 +90,14 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [formFeedback, setFormFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [autoRepeatEnabled, setAutoRepeatEnabled] = useState(false);
+  const [autoRepeatEnabled, setAutoRepeatEnabled] = useState(initialQueryAuto);
+  const hasAppliedQueryModeRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [matchForm, setMatchForm] = useState({
     title: '',
     gameId: initialQueryGameId,
-    selectedModeDocId: `${initialQueryGameId}_br_solo`,
+    selectedModeDocId: initialQueryModeDocId || `${initialQueryGameId}_br_solo`,
     modeId: 'br_solo',
     mode: 'Solo',
     section: 'Battle Royale',
@@ -177,6 +180,19 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
 
     if (filtered.length > 0) {
       setAvailableModes(filtered);
+      if (!duplicateId && initialQueryModeDocId && !hasAppliedQueryModeRef.current) {
+        const targetLower = initialQueryModeDocId.toLowerCase();
+        const matched = filtered.find(
+          (m) =>
+            (m.docId || `${m.gameId}_${m.id}`).toLowerCase() === targetLower ||
+            m.id.toLowerCase() === targetLower
+        );
+        if (matched) {
+          hasAppliedQueryModeRef.current = true;
+          handleSelectGameMode(matched.docId || `${matched.gameId}_${matched.id}`);
+          return;
+        }
+      }
       const hasCurrentMode = filtered.some(
         m => m.docId === matchForm.selectedModeDocId || `${m.gameId}_${m.id}` === matchForm.selectedModeDocId
       );
@@ -192,6 +208,10 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
     } else if (gameLower === 'freefire') {
       const defaults = DEFAULT_MODES_FALLBACK.map(m => ({ ...m, docId: `${m.gameId}_${m.id}` }));
       setAvailableModes(defaults);
+      if (!duplicateId && initialQueryModeDocId && !hasAppliedQueryModeRef.current) {
+        hasAppliedQueryModeRef.current = true;
+        handleSelectGameMode(initialQueryModeDocId);
+      }
     } else {
       setAvailableModes([]);
       setMatchForm(prev => ({
@@ -901,10 +921,10 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
                     Auto Next-Date Match
                   </span>
                 </div>
-                <p className="text-[10px] text-neutral-400 font-semibold mt-1 leading-snug">
+                <p className="text-[11px] text-neutral-400 font-semibold mt-1 leading-snug">
                   {autoRepeatEnabled
-                    ? `Active: Automatically creates next-date matches daily at ${matchForm.time ? extractClockTime(matchForm.time) : 'this time'} without manual work.`
-                    : 'Turn ON so this game/mode match auto-repeats for upcoming dates automatically.'}
+                    ? `ON: Roz raat 12:00 AM ke baad agle din ka match ${matchForm.time ? extractClockTime(matchForm.time) : ''} par automatic banega.`
+                    : 'OFF: Turn ON karein taaki is mode ka match roz automatic banta rahe.'}
                 </p>
               </div>
               <button

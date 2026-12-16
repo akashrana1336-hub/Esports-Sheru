@@ -8,23 +8,24 @@ import {
   CheckCircle2, AlertCircle, Loader2, Save, RefreshCw,
   Edit2, Copy, Upload, Gamepad2, Key, Check, CheckCheck,
   ListChecks, FileText, Sparkles, PlusCircle, RotateCcw,
-  Filter, ChevronUp, ChevronDown, Send, Bell, Image as ImageIcon,
+  Filter, ChevronUp, ChevronDown, ChevronRight, Send, Bell, Image as ImageIcon,
   Ticket, Megaphone, XCircle, Landmark, Smartphone, Wrench, Globe,
-  Eye, EyeOff, Zap, Repeat
+  Eye, EyeOff, Zap, Repeat, Layers
 } from 'lucide-react';
 import { Page, User, Tournament, Banner, PaymentGateway, GiftCard, Game, IpLimitRecord, IpAccessRequest, StaffMember, AutoMatchSchedule } from '../types';
 import { GAMES } from '../constants';
 import { db, auth, storage, handleFirestoreError, OperationType } from '../lib/firebase';
 import { formatMatchTime } from '../utils/dateUtils';
 import {
-  deleteAutoSchedule,
-  parseLocalDateTime,
-  shiftLocalDateTime,
-  spawnNextDateMatch,
+  getMsUntilNextMidnight,
   syncDueAutoMatchSchedules,
   toggleAutoRepeatForMatch,
-  toggleScheduleStatus,
 } from '../utils/autoMatchScheduler';
+import {
+  buildModeFolders,
+  ModeFolder,
+  toggleModeAutoRepeat,
+} from '../utils/matchModeResolver';
 import SafeImage from '../components/SafeImage';
 import { uploadOriginalImage } from '../utils/imageCompressor';
 import AdminNotificationsTab from '../components/AdminNotificationsTab';
@@ -333,9 +334,12 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
   const [autoSchedulesReady, setAutoSchedulesReady] = useState(false);
   const [matchesReady, setMatchesReady] = useState(false);
   const [isSyncingSchedules, setIsSyncingSchedules] = useState(false);
-  const [showAutoSchedulesPanel, setShowAutoSchedulesPanel] = useState(false);
   const autoSyncLockRef = useRef(false);
   const hasAutoSyncedInitialRef = useRef(false);
+  const [selectedMatchModeKey, setSelectedMatchModeKey] = useState<string | null>(null);
+  const [matchOverviewView, setMatchOverviewView] = useState<'modes' | 'all'>('modes');
+  const [selectedJoinedPlayersMatch, setSelectedJoinedPlayersMatch] = useState<Tournament | null>(null);
+  const [joinedPlayersSearch, setJoinedPlayersSearch] = useState('');
 
   const [appSettings, setAppSettings] = useState<any>(null);
   const [banners, setBanners] = useState<Banner[]>([]);
@@ -366,7 +370,6 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
   const [gamesList, setGamesList] = useState<Game[]>(GAMES);
   const [selectedModesGameId, setSelectedModesGameId] = useState<string>(GAMES[0].id);
   const [matchGameFilter, setMatchGameFilter] = useState<string>('all');
-  const [matchModeFilter, setMatchModeFilter] = useState<string>('all');
   const [isGameModalOpen, setIsGameModalOpen] = useState(false);
   const [editingGameId, setEditingGameId] = useState<string | null>(null);
   const [gameForm, setGameForm] = useState({ id: '', title: '', image: '', players: 850 });
@@ -404,6 +407,10 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
   useModalBackHandler(isGatewayModalOpen, () => setIsGatewayModalOpen(false));
   useModalBackHandler(Boolean(withdrawalActionModal), () => setWithdrawalActionModal(null));
   useModalBackHandler(Boolean(adminConfirm), () => setAdminConfirm(null));
+  useModalBackHandler(Boolean(selectedJoinedPlayersMatch), () => {
+    setSelectedJoinedPlayersMatch(null);
+    setJoinedPlayersSearch('');
+  });
   const [deletingBannerId, setDeletingBannerId] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -2144,14 +2151,24 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
       }
     };
 
+    let midnightTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    const scheduleMidnightSync = () => {
+      midnightTimeoutId = setTimeout(() => {
+        triggerCheck();
+        scheduleMidnightSync();
+      }, getMsUntilNextMidnight());
+    };
+
     window.addEventListener('focus', triggerCheck);
     document.addEventListener('visibilitychange', onVisibility);
     const intervalId = window.setInterval(triggerCheck, 60_000);
+    scheduleMidnightSync();
 
     return () => {
       window.removeEventListener('focus', triggerCheck);
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(intervalId);
+      if (midnightTimeoutId) clearTimeout(midnightTimeoutId);
     };
   }, [canManageMatches, autoSchedulesReady, matchesReady]);
 
@@ -3632,7 +3649,7 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
                             type="button"
                             onClick={() => {
                               setMatchGameFilter(g.id);
-                              setMatchModeFilter('all');
+                              setSelectedMatchModeKey(null);
                               setActiveTab(AdminTab.MATCHES);
                             }}
                             className="min-h-[38px] px-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[10px] font-black uppercase"
@@ -3675,706 +3692,863 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
           )}
 
           {activeTab === AdminTab.MATCHES && (() => {
-            const matchesByGame = matches.filter((m) =>
-              matchGameFilter === 'all' ? true : (m.gameId || 'freefire') === matchGameFilter
-            );
-            const availableModesForFilter: string[] = Array.from(
-              new Set(
-                matchesByGame
-                  .map((m) => String(m.section || m.mode || '').trim())
-                  .filter((v): v is string => v.length > 0)
-              )
-            );
-            const matchesByMode = matchesByGame.filter((m) =>
-              matchModeFilter === 'all'
-                ? true
-                : String(m?.section || m?.mode || '').trim().toLowerCase() === String(matchModeFilter || '').toLowerCase()
-            );
             const gamesById = gamesList.reduce((acc, g) => {
               acc[g.id] = g;
               return acc;
             }, {} as Record<string, Game>);
 
+            const modeFolders = buildModeFolders({
+              gamesList,
+              gameModesList,
+              matches,
+              autoSchedules,
+              selectedGameId: matchGameFilter,
+            });
+
+            const activeFolder: ModeFolder | null =
+              selectedMatchModeKey
+                ? modeFolders.find((f) => f.key === selectedMatchModeKey) || null
+                : null;
+
+            const handleModeAutoSwitch = async (folder: ModeFolder) => {
+              if (isProcessing) return;
+              const targetEnable = !folder.isAutoActive;
+              setIsProcessing(true);
+              try {
+                const res = await toggleModeAutoRepeat({
+                  folder,
+                  enable: targetEnable,
+                  gamesList,
+                  allMatches: matches,
+                });
+                if (res.needsFirstMatch) {
+                  showAdminToast(
+                    'success',
+                    `${folder.title} mein pehla match banayein (Auto ON set kar diya gaya hai).`
+                  );
+                  navigate(
+                    `/admin/match/create?gameId=${encodeURIComponent(folder.gameId)}&modeDocId=${encodeURIComponent(folder.modeDocId)}&auto=1`
+                  );
+                  return;
+                }
+                if (targetEnable) {
+                  showAdminToast(
+                    'success',
+                    res.spawnedNext && res.nextTime
+                      ? `${folder.title} Auto Daily ON (12:00 AM) — Next match ${formatMatchTime(res.nextTime)} ban gaya!`
+                      : `${folder.title} Auto Daily ON (12:00 AM).`
+                  );
+                } else {
+                  showAdminToast('success', `${folder.title} Auto Daily OFF ho gaya.`);
+                }
+              } catch (err: any) {
+                showAdminToast('error', err?.message || 'Auto Daily toggle update nahi ho paya.');
+              } finally {
+                setIsProcessing(false);
+              }
+            };
+
+            const renderSimpleMatchCard = (m: Tournament, modeLabelOverride?: string) => {
+              const hasRoomCreds = Boolean(m.roomId && m.roomPassword);
+              const normalizedStatus = m.status === 'active' || !m.status ? 'upcoming' : m.status;
+              const cardGameTitle = String(
+                m.gameName || gamesById[m.gameId || 'freefire']?.title || m.gameId || 'Free Fire'
+              );
+              const modeLabel = modeLabelOverride || m.section || m.mode || 'Match';
+
+              return (
+                <div
+                  key={m.id}
+                  className="p-4 sm:p-5 bg-neutral-900 border border-neutral-800 rounded-2xl space-y-3.5"
+                >
+                  {/* Top Row: ID · Game · Mode | Action Icons */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0 text-xs text-neutral-400">
+                      <span className="font-bold text-purple-400 tabular-nums shrink-0">
+                        {m.displayId || '#000'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-neutral-300 truncate">{cardGameTitle}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate">{modeLabel}</span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void handleToggleMatchAutoRepeat(m);
+                        }}
+                        className={`min-h-[34px] px-2.5 rounded-lg text-[10px] font-bold border flex items-center gap-1 transition-colors disabled:opacity-50 ${
+                          m.autoRepeatEnabled
+                            ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300 hover:bg-emerald-500/25'
+                            : 'bg-neutral-800 border-neutral-700 text-neutral-400 hover:text-white'
+                        }`}
+                        title="Auto Next-Date Match ON/OFF"
+                      >
+                        <Repeat size={12} />
+                        <span>{m.autoRepeatEnabled ? 'Auto ON' : 'Auto OFF'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleDuplicateMatch(m);
+                        }}
+                        className="w-8 h-8 bg-neutral-800 text-purple-400 rounded-lg hover:bg-purple-600 hover:text-white flex items-center justify-center transition-colors"
+                        title="Duplicate Match"
+                      >
+                        <Copy size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleEditMatch(m);
+                        }}
+                        className="w-8 h-8 bg-neutral-800 text-blue-400 rounded-lg hover:bg-blue-600 hover:text-white flex items-center justify-center transition-colors"
+                        title="Edit Match"
+                      >
+                        <Edit2 size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setIsDeleteConfirmOpen({ isOpen: true, matchId: m.id });
+                        }}
+                        className="w-8 h-8 bg-neutral-800 text-red-400 rounded-lg hover:bg-red-600 hover:text-white flex items-center justify-center transition-colors"
+                        title="Delete Match"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Title & Status */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h4 className="text-sm font-bold text-white truncate">{m.title}</h4>
+                      <div className="flex flex-wrap items-center gap-3 mt-1 text-xs text-neutral-400">
+                        <span className="inline-flex items-center gap-1 tabular-nums">
+                          <Clock size={12} className="text-neutral-500" />
+                          {formatMatchTime(m.time)}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <MapIcon size={12} className="text-neutral-500" />
+                          {m.map}
+                        </span>
+                      </div>
+                    </div>
+
+                    <span
+                      className={`text-xs font-bold shrink-0 ${
+                        normalizedStatus === 'cancelled'
+                          ? 'text-red-400'
+                          : normalizedStatus === 'completed'
+                          ? 'text-emerald-400'
+                          : normalizedStatus === 'ongoing'
+                          ? 'text-amber-400'
+                          : 'text-blue-400'
+                      }`}
+                    >
+                      {normalizedStatus === 'ongoing'
+                        ? 'Live Now'
+                        : normalizedStatus === 'completed'
+                        ? 'Completed'
+                        : normalizedStatus === 'cancelled'
+                        ? 'Cancelled'
+                        : 'Upcoming'}
+                    </span>
+                  </div>
+
+                  {/* Key Numbers Row */}
+                  <div className="grid grid-cols-3 gap-3 py-2.5 border-y border-neutral-800 text-xs">
+                    <div>
+                      <p className="text-neutral-500 text-[11px]">Slots</p>
+                      <p className="font-bold text-white tabular-nums">
+                        {m.playersCount || 0}/{m.totalSlots || m.maxPlayers || 0}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-neutral-500 text-[11px]">Entry</p>
+                      <p className="font-bold text-emerald-400 tabular-nums">
+                        {m.entryFee === 0 ? 'Free' : `₹${m.entryFee}`}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-neutral-500 text-[11px]">Prize</p>
+                      <p className="font-bold text-amber-400 tabular-nums">
+                        {m.prizeType === 'perKill' ? `₹${m.perKillAmount}/kill` : `₹${m.prizePool}`}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Simple Room ID & Password Bar */}
+                  <div className="space-y-2 bg-black/50 p-3 rounded-xl border border-neutral-800/90">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-neutral-300">
+                        <Key size={13} className={hasRoomCreds ? 'text-emerald-400' : 'text-amber-400'} />
+                        Room ID &amp; Pass
+                      </span>
+                      <span className={`text-[11px] font-semibold ${hasRoomCreds ? 'text-emerald-400' : 'text-amber-400'}`}>
+                        {hasRoomCreds ? 'Published' : 'Pending'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        placeholder="Room ID"
+                        defaultValue={m.roomId || ''}
+                        id={`quick_room_${m.id}`}
+                        className="flex-1 min-w-0 h-9 bg-neutral-900 border border-neutral-800 rounded-lg px-2.5 text-xs font-semibold text-white outline-none focus:border-purple-500 placeholder:text-neutral-600"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Password"
+                        defaultValue={m.roomPassword || ''}
+                        id={`quick_pass_${m.id}`}
+                        className="flex-1 min-w-0 h-9 bg-neutral-900 border border-neutral-800 rounded-lg px-2.5 text-xs font-semibold text-white outline-none focus:border-purple-500 placeholder:text-neutral-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const idInput = document.getElementById(`quick_room_${m.id}`) as HTMLInputElement;
+                            const passInput = document.getElementById(`quick_pass_${m.id}`) as HTMLInputElement;
+                            const rId = idInput ? idInput.value.trim() : '';
+                            const rPass = passInput ? passInput.value.trim() : '';
+                            const updates: any = {
+                              roomId: rId,
+                              roomPassword: rPass,
+                              updatedAt: serverTimestamp(),
+                            };
+                            if (rId && m.status === 'upcoming') {
+                              updates.status = 'ongoing';
+                            }
+                            await updateDoc(doc(db, 'matches', m.id), updates);
+
+                            const credsChanged =
+                              rId !== (m.roomId || '').trim() ||
+                              rPass !== (m.roomPassword || '').trim();
+                            if ((rId || rPass) && credsChanged) {
+                              try {
+                                await notifyRoomCredentials({
+                                  matchId: m.id,
+                                  matchTitle: m.title,
+                                  roomId: rId,
+                                  roomPassword: rPass,
+                                });
+                              } catch (notifErr) {
+                                console.warn('Could not push inline room notification:', notifErr);
+                              }
+                            }
+                            showAdminToast('success', 'Room ID/Pass saved & joined players notified!');
+                          } catch (err: any) {
+                            showAdminToast('error', err?.message || 'Failed to update room credentials.');
+                          }
+                        }}
+                        className="h-9 px-3 bg-purple-600 hover:bg-purple-500 text-white rounded-lg text-xs font-bold flex items-center gap-1 shrink-0 transition-colors"
+                        title="Save & Notify Players"
+                      >
+                        <Save size={13} />
+                        <span>Save</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Clean Action Row: Status + Result / Room Modal */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex items-center gap-1 bg-black/60 p-1 rounded-xl border border-neutral-800">
+                      {([
+                        { id: 'upcoming', label: 'Upcoming' },
+                        { id: 'ongoing', label: 'Live' },
+                        { id: 'completed', label: 'Done' },
+                      ] as const).map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          disabled={isProcessing || normalizedStatus === 'cancelled'}
+                          onClick={() => handleQuickMatchStatusChange(m, st.id)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors disabled:opacity-45 whitespace-nowrap ${
+                            normalizedStatus === st.id
+                              ? st.id === 'ongoing'
+                                ? 'bg-amber-500 text-black'
+                                : st.id === 'completed'
+                                ? 'bg-emerald-500 text-black'
+                                : 'bg-blue-500 text-white'
+                              : 'text-neutral-400 hover:text-white'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      ))}
+                      {normalizedStatus !== 'completed' && normalizedStatus !== 'cancelled' && (
+                        <button
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() => setIsCancelConfirmOpen({ isOpen: true, match: m })}
+                          className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-red-400 hover:bg-red-500/15 transition-colors whitespace-nowrap"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setJoinedPlayersSearch('');
+                          setSelectedJoinedPlayersMatch(m);
+                        }}
+                        className="min-h-[36px] px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap tabular-nums"
+                      >
+                        <UsersIcon size={13} />
+                        <span>Joined ({Math.max(m.playersCount || 0, (m.players || []).length)})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleOpenDeclareRoomModal(m)}
+                        disabled={normalizedStatus === 'cancelled'}
+                        className="min-h-[36px] px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-45 whitespace-nowrap"
+                      >
+                        <Key size={13} className="text-purple-400" />
+                        <span>{hasRoomCreds ? 'Edit Room' : 'Room Modal'}</span>
+                      </button>
+
+                      {normalizedStatus === 'cancelled' ? (
+                        <span className="min-h-[36px] px-3 rounded-xl bg-red-500/10 border border-red-500/25 text-red-400 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap">
+                          <XCircle size={13} />
+                          Refunded
+                        </span>
+                      ) : normalizedStatus !== 'completed' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleDeclareResult(m)}
+                          className="min-h-[36px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <Trophy size={13} />
+                          <span>Declare Result</span>
+                        </button>
+                      ) : (
+                        <span className="min-h-[36px] px-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap">
+                          <CheckCheck size={13} />
+                          Result Done
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            };
+
+            const applySearchAndStatusFilter = (list: Tournament[]) =>
+              list.filter((m) => {
+                const gameTitle = String(m.gameName || gamesById[m.gameId || 'freefire']?.title || m.gameId || '');
+                const matchText = `${String(m.displayId || '')} ${String(m.title || '')} ${String(m.section || '')} ${String(m.mode || '')} ${String(m.map || '')} ${gameTitle}`;
+                const matchesSearch = matchText.toLowerCase().includes(String(searchTerm || '').trim().toLowerCase());
+                if (!matchesSearch) return false;
+
+                if (matchStatusFilter === 'upcoming') {
+                  return !m.status || m.status === 'upcoming' || m.status === 'active';
+                }
+                if (matchStatusFilter === 'ongoing') return m.status === 'ongoing';
+                if (matchStatusFilter === 'completed') return m.status === 'completed';
+                if (matchStatusFilter === 'cancelled') return m.status === 'cancelled';
+                if (matchStatusFilter === 'need_room') {
+                  return (!m.roomId || !m.roomPassword) && m.status !== 'completed' && m.status !== 'cancelled';
+                }
+                if (matchStatusFilter === 'room_ready') {
+                  return Boolean(m.roomId && m.roomPassword) && m.status !== 'completed' && m.status !== 'cancelled';
+                }
+                return true;
+              });
+
+            const matchesByGame = matches.filter((m) =>
+              matchGameFilter === 'all' ? true : (m.gameId || 'freefire') === matchGameFilter
+            );
+
             return (
               <motion.div
                 key="matches"
-                initial={{ opacity: 0, y: 20 }}
+                initial={{ opacity: 0, y: 16 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -20 }}
-                className="space-y-6"
+                exit={{ opacity: 0, y: -16 }}
+                className="space-y-5"
               >
-                <div className="space-y-4">
-                  <button
-                    onClick={() => {
-                      if (matchGameFilter !== 'all') {
-                        navigate(`/admin/match/create?gameId=${encodeURIComponent(matchGameFilter)}`);
-                      } else {
-                        onPageChange(Page.ADMIN_CREATE_MATCH);
-                      }
-                    }}
-                    className="w-full py-5 bg-purple-600 hover:bg-purple-500 rounded-2xl flex items-center justify-center gap-3 shadow-lg shadow-purple-600/30 active:scale-[0.98] transition-all text-white"
-                  >
-                    <Plus size={18} />
-                    <span className="text-xs font-black uppercase tracking-widest">
-                      {matchGameFilter !== 'all'
-                        ? `Create ${gamesById[matchGameFilter]?.title || matchGameFilter} Match`
-                        : 'Create New Match'}
-                    </span>
-                  </button>
+                {/* CASE A: Inside a Specific Mode Folder (e.g., BR SOLO or BR DUO only!) */}
+                {matchOverviewView === 'modes' && activeFolder ? (
+                  (() => {
+                    const folderFiltered = applySearchAndStatusFilter(activeFolder.matches);
+                    const visibleFolderMatches = folderFiltered.slice(0, visibleMatchesLimit);
+                    const needRoomInFolder = activeFolder.needRoomCount;
+                    const cancelledInFolder = activeFolder.matches.filter((m) => m.status === 'cancelled').length;
 
-                  {/* Auto Next-Date Schedules Control Bar */}
-                  <div className="p-4 bg-neutral-900/90 border border-neutral-800 rounded-2xl space-y-3">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-                          <Repeat size={15} />
+                    return (
+                      <div className="space-y-4">
+                        {/* Mode Folder Back Bar + Create Button */}
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedMatchModeKey(null);
+                                setMatchStatusFilter('all');
+                                setSearchTerm('');
+                              }}
+                              className="min-h-[42px] px-3.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-200 text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors"
+                            >
+                              <ArrowLeft size={15} />
+                              <span>All Modes</span>
+                            </button>
+                            <div className="min-w-0">
+                              <h3 className="text-base font-bold text-white truncate">
+                                {activeFolder.title}
+                              </h3>
+                              <p className="text-xs text-neutral-400 truncate">
+                                {activeFolder.gameTitle}
+                                {activeFolder.subtitle ? ` · ${activeFolder.subtitle}` : ''}
+                              </p>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate(
+                                `/admin/match/create?gameId=${encodeURIComponent(activeFolder.gameId)}&modeDocId=${encodeURIComponent(activeFolder.modeDocId)}`
+                              )
+                            }
+                            className="min-h-[42px] px-4 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 shadow-md shadow-purple-600/20 transition-colors"
+                          >
+                            <Plus size={16} />
+                            <span>New {activeFolder.title}</span>
+                          </button>
                         </div>
-                        <div className="min-w-0">
-                          <h4 className="text-xs font-black uppercase tracking-wider text-white">
-                            Auto Next-Date Matches
-                          </h4>
-                          <p className="text-[10px] font-semibold text-neutral-400 truncate">
-                            {autoSchedules.filter((s) => s.isActive).length} active • {autoSchedules.length} saved schedule{autoSchedules.length === 1 ? '' : 's'}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          disabled={isSyncingSchedules || isProcessing}
-                          onClick={() => runAutoSync(false)}
-                          className="min-h-[34px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[9px] font-black uppercase tracking-wider flex items-center gap-1.5 disabled:opacity-50"
-                        >
-                          {isSyncingSchedules ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-                          Sync Dates
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setShowAutoSchedulesPanel((prev) => !prev)}
-                          className={`min-h-[34px] px-3 rounded-xl border text-[9px] font-black uppercase tracking-wider transition-colors ${
-                            showAutoSchedulesPanel
-                              ? 'bg-purple-600 border-purple-500 text-white'
-                              : 'bg-neutral-800 border-neutral-700 text-neutral-300 hover:text-white'
+
+                        {/* Single Simple Auto Daily Switch (12:00 AM) */}
+                        <div
+                          className={`p-4 rounded-2xl border flex items-center justify-between gap-3 transition-colors ${
+                            activeFolder.isAutoActive
+                              ? 'bg-emerald-500/10 border-emerald-500/35'
+                              : 'bg-neutral-900 border-neutral-800'
                           }`}
                         >
-                          {showAutoSchedulesPanel ? 'Hide List' : 'Manage'}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <Repeat
+                                size={15}
+                                className={activeFolder.isAutoActive ? 'text-emerald-400' : 'text-neutral-400'}
+                              />
+                              <span className="text-sm font-bold text-white">
+                                Auto Daily Next-Date (12:00 AM)
+                              </span>
+                            </div>
+                            <p className="text-xs text-neutral-400 mt-1">
+                              {activeFolder.isAutoActive
+                                ? activeFolder.nextAutoTime
+                                  ? `ON · Roz 12:00 AM ke baad automatic match banega (Next: ${formatMatchTime(activeFolder.nextAutoTime)})`
+                                  : 'ON · Roz raat 12:00 AM ke baad agle din ka match automatic banega'
+                                : `OFF · Turn ON karein taaki ${activeFolder.title} ka match daily automatic bane`}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isProcessing}
+                            onClick={() => void handleModeAutoSwitch(activeFolder)}
+                            className={`min-h-[42px] px-5 rounded-xl text-xs font-bold border shrink-0 transition-colors disabled:opacity-50 ${
+                              activeFolder.isAutoActive
+                                ? 'bg-emerald-500 border-emerald-400 text-black'
+                                : 'bg-neutral-800 border-neutral-700 text-neutral-200 hover:text-white'
+                            }`}
+                          >
+                            {activeFolder.isAutoActive ? 'ON' : 'OFF'}
+                          </button>
+                        </div>
+
+                        {/* Simple Search & 4 Clean Status Tabs */}
+                        <div className="space-y-3">
+                          <div className="relative">
+                            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-500" size={15} />
+                            <input
+                              type="text"
+                              placeholder={`Search inside ${activeFolder.title}...`}
+                              value={searchTerm}
+                              onChange={(e) => setSearchTerm(e.target.value)}
+                              className="w-full h-11 bg-neutral-900 border border-neutral-800 rounded-xl pl-10 pr-4 text-xs font-semibold outline-none focus:border-purple-500 text-white"
+                            />
+                          </div>
+
+                          <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                            {[
+                              { id: 'all', label: `All (${activeFolder.matches.length})` },
+                              { id: 'upcoming', label: `Upcoming (${activeFolder.upcomingCount})` },
+                              { id: 'ongoing', label: `Live (${activeFolder.ongoingCount})` },
+                              { id: 'completed', label: `Completed (${activeFolder.completedCount})` },
+                              ...(needRoomInFolder > 0
+                                ? [{ id: 'need_room', label: `Room Pending (${needRoomInFolder})` }]
+                                : []),
+                              ...(cancelledInFolder > 0
+                                ? [{ id: 'cancelled', label: `Cancelled (${cancelledInFolder})` }]
+                                : []),
+                            ].map((tab) => (
+                              <button
+                                key={tab.id}
+                                type="button"
+                                onClick={() => setMatchStatusFilter(tab.id as any)}
+                                className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-colors tabular-nums ${
+                                  matchStatusFilter === tab.id
+                                    ? 'bg-purple-600 border-purple-500 text-white'
+                                    : 'bg-neutral-900 border-neutral-800 text-neutral-400 hover:text-white'
+                                }`}
+                              >
+                                {tab.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Matches strictly inside this Mode */}
+                        {visibleFolderMatches.length === 0 ? (
+                          <div className="p-8 rounded-2xl bg-neutral-900/70 border border-neutral-800 text-center space-y-3">
+                            <p className="text-sm font-bold text-white">
+                              {activeFolder.matches.length === 0
+                                ? `${activeFolder.title} mein abhi koi match nahi hai`
+                                : 'Is filter mein koi match nahi mila'}
+                            </p>
+                            <p className="text-xs text-neutral-400">
+                              Niche button dabakar {activeFolder.title} ka naya match banayein.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigate(
+                                  `/admin/match/create?gameId=${encodeURIComponent(activeFolder.gameId)}&modeDocId=${encodeURIComponent(activeFolder.modeDocId)}`
+                                )
+                              }
+                              className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition-colors"
+                            >
+                              <Plus size={16} />
+                              <span>Create {activeFolder.title} Match</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="space-y-3.5">
+                            {visibleFolderMatches.map((m) => renderSimpleMatchCard(m, activeFolder.title))}
+                            {folderFiltered.length > visibleMatchesLimit && (
+                              <button
+                                type="button"
+                                onClick={() => setVisibleMatchesLimit((prev) => prev + 40)}
+                                className="w-full py-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs font-bold text-purple-400 hover:bg-neutral-800"
+                              >
+                                Show More ({folderFiltered.length - visibleMatchesLimit} remaining)
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()
+                ) : (
+                  /* CASE B: Mode Folders Hub (Default) OR All Matches Overview */
+                  <div className="space-y-4">
+                    {/* Top Action Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-base font-bold text-white">
+                          {matchOverviewView === 'modes' ? 'Matches by Mode' : 'All Matches'}
+                        </h3>
+                        <p className="text-xs text-neutral-400">
+                          {matchOverviewView === 'modes'
+                            ? 'BR Solo, BR Duo, CS, Lone Wolf alag-alag mode folder mein manage karein'
+                            : 'Sabhi modes ke matches ek list mein'}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center p-1 bg-neutral-900 border border-neutral-800 rounded-xl">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMatchOverviewView('modes');
+                              setSelectedMatchModeKey(null);
+                            }}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                              matchOverviewView === 'modes'
+                                ? 'bg-purple-600 text-white'
+                                : 'text-neutral-400 hover:text-white'
+                            }`}
+                          >
+                            By Mode
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMatchOverviewView('all');
+                              setSelectedMatchModeKey(null);
+                            }}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                              matchOverviewView === 'all'
+                                ? 'bg-purple-600 text-white'
+                                : 'text-neutral-400 hover:text-white'
+                            }`}
+                          >
+                            All List
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (matchGameFilter !== 'all') {
+                              navigate(`/admin/match/create?gameId=${encodeURIComponent(matchGameFilter)}`);
+                            } else {
+                              onPageChange(Page.ADMIN_CREATE_MATCH);
+                            }
+                          }}
+                          className="min-h-[40px] px-4 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shadow-md shadow-purple-600/20 transition-colors"
+                        >
+                          <Plus size={15} />
+                          <span>Create Match</span>
                         </button>
                       </div>
                     </div>
 
-                    {showAutoSchedulesPanel && (
-                      <div className="pt-3 border-t border-neutral-800 space-y-2.5">
-                        {autoSchedules.length === 0 ? (
-                          <p className="text-[11px] text-neutral-500 text-center py-2">
-                            No auto schedules yet. Turn ON Auto Next-Date when creating a match or on any match card below.
-                          </p>
-                        ) : (
-                          autoSchedules.map((sched) => {
-                            const nextPreview = shiftLocalDateTime(sched.lastScheduledTime, sched.intervalDays || 1);
-                            return (
-                              <div
-                                key={sched.id}
-                                className="p-3 rounded-xl bg-black/60 border border-neutral-800 flex flex-col gap-2"
-                              >
-                                <div className="flex items-center justify-between gap-2">
-                                  <div className="min-w-0">
-                                    <p className="text-xs font-black text-white truncate">{sched.title}</p>
-                                    <p className="text-[10px] font-semibold text-neutral-400 truncate">
-                                      {(sched.gameName || sched.gameId).toUpperCase()} • {sched.section} ({sched.mode}) • Daily {sched.scheduleTime}
-                                    </p>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    disabled={isProcessing}
-                                    onClick={async () => {
-                                      setIsProcessing(true);
-                                      try {
-                                        await toggleScheduleStatus(sched, !sched.isActive, matches);
-                                        showAdminToast(
-                                          'success',
-                                          `"${sched.title}" auto-repeat turned ${!sched.isActive ? 'ON' : 'OFF'}.`
-                                        );
-                                      } catch (err: any) {
-                                        showAdminToast('error', err?.message || 'Failed to update schedule status.');
-                                      } finally {
-                                        setIsProcessing(false);
-                                      }
-                                    }}
-                                    className={`min-h-[32px] px-3 rounded-lg text-[9px] font-black uppercase tracking-widest border shrink-0 transition-all ${
-                                      sched.isActive
-                                        ? 'bg-emerald-500 border-emerald-400 text-black'
-                                        : 'bg-neutral-800 border-neutral-700 text-neutral-400'
-                                    }`}
-                                  >
-                                    {sched.isActive ? 'ON' : 'OFF'}
-                                  </button>
-                                </div>
-
-                                <div className="flex items-center justify-between gap-2 text-[9px] text-neutral-400 pt-1 border-t border-neutral-800/70">
-                                  <span>Last: {formatMatchTime(sched.lastScheduledTime)}</span>
-                                  <span>Next: {formatMatchTime(nextPreview)}</span>
-                                </div>
-
-                                <div className="flex items-center gap-2 pt-0.5">
-                                  <button
-                                    type="button"
-                                    disabled={isProcessing}
-                                    onClick={async () => {
-                                      setIsProcessing(true);
-                                      try {
-                                        const latestInSched = matches
-                                          .filter((m) => m.autoRepeatScheduleId === sched.id && m.status !== 'cancelled')
-                                          .reduce((acc, m) => {
-                                            const mMs = parseLocalDateTime(m.time)?.getTime() || 0;
-                                            return mMs > acc.ms ? { ms: mMs, time: m.time } : acc;
-                                          }, { ms: parseLocalDateTime(sched.lastScheduledTime)?.getTime() || 0, time: sched.lastScheduledTime });
-                                        const targetTime = shiftLocalDateTime(latestInSched.time, sched.intervalDays || 1);
-                                        const res = await spawnNextDateMatch({
-                                          template: sched,
-                                          targetTime,
-                                          scheduleId: sched.id,
-                                          intervalDays: sched.intervalDays || 1,
-                                          autoRepeatEnabled: sched.isActive,
-                                          sourceMatchId: sched.lastSpawnedMatchId,
-                                          gamesList,
-                                          existingMatches: matches,
-                                          requireActiveSchedule: false,
-                                        });
-                                        if (res.created) {
-                                          showAdminToast(
-                                            'success',
-                                            `Created next-date match ${res.displayId || ''} for ${formatMatchTime(targetTime)}!`
-                                          );
-                                        } else {
-                                          showAdminToast('error', `Match already exists for ${formatMatchTime(targetTime)}.`);
-                                        }
-                                      } catch (err: any) {
-                                        showAdminToast('error', err?.message || 'Failed to create next-date match.');
-                                      } finally {
-                                        setIsProcessing(false);
-                                      }
-                                    }}
-                                    className="flex-1 min-h-[32px] px-2.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/35 text-purple-300 text-[9px] font-black uppercase tracking-wider"
-                                  >
-                                    Create Next Date Now
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isProcessing}
-                                    onClick={() => {
-                                      setAdminConfirm({
-                                        title: 'Delete Auto Schedule?',
-                                        message: `Remove recurring auto-repeat schedule for "${sched.title}"? Existing matches will remain.`,
-                                        confirmLabel: 'Delete',
-                                        danger: true,
-                                        onConfirm: async () => {
-                                          await deleteAutoSchedule(sched.id);
-                                          showAdminToast('success', 'Auto-repeat schedule removed.');
-                                        },
-                                      });
-                                    }}
-                                    className="min-h-[32px] w-8 rounded-lg bg-red-500/10 hover:bg-red-500/25 border border-red-500/25 text-red-400 flex items-center justify-center"
-                                    title="Delete Schedule"
-                                  >
-                                    <Trash2 size={12} />
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="relative">
-                    <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-neutral-500" size={16} />
-                    <input
-                      type="text"
-                      placeholder="Search by Match ID, Title, Game or Mode..."
-                      value={searchTerm}
-                      onChange={(e) => setSearchTerm(e.target.value)}
-                      className="w-full bg-neutral-900 border border-neutral-800 rounded-2xl py-4 pl-12 pr-4 text-xs font-bold outline-none focus:border-purple-500 transition-all"
-                    />
-                  </div>
-
-                  {/* Filter by Game */}
-                  <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMatchGameFilter('all');
-                        setMatchModeFilter('all');
-                      }}
-                      className={`px-3.5 py-2 rounded-xl text-[9px] font-black uppercase tracking-wider whitespace-nowrap shrink-0 transition-all border ${
-                        matchGameFilter === 'all'
-                          ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
-                          : 'bg-neutral-900/80 border-neutral-800 text-neutral-500 hover:text-neutral-300'
-                      }`}
-                    >
-                      All Games ({matches.length})
-                    </button>
-                    {gamesList.map((g) => {
-                      const count = matches.filter((m) => (m.gameId || 'freefire') === g.id).length;
-                      return (
-                        <button
-                          key={g.id}
-                          type="button"
-                          onClick={() => {
-                            setMatchGameFilter(g.id);
-                            setMatchModeFilter('all');
-                          }}
-                          className={`px-3.5 py-2 rounded-xl text-[9px] font-black uppercase tracking-wider whitespace-nowrap shrink-0 transition-all border ${
-                            matchGameFilter === g.id
-                              ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
-                              : 'bg-neutral-900/80 border-neutral-800 text-neutral-500 hover:text-neutral-300'
-                          }`}
-                        >
-                          {g.title} ({count})
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Filter by Mode */}
-                  {availableModesForFilter.length > 0 && (
+                    {/* Game Filter Row */}
                     <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
                       <button
                         type="button"
-                        onClick={() => setMatchModeFilter('all')}
-                        className={`px-3 py-1.5 rounded-xl text-[9px] font-black uppercase tracking-wider whitespace-nowrap shrink-0 border ${
-                          matchModeFilter === 'all'
-                            ? 'bg-amber-500/20 border-amber-500 text-amber-300'
-                            : 'bg-neutral-900/60 border-neutral-800 text-neutral-500 hover:text-neutral-300'
+                        onClick={() => {
+                          setMatchGameFilter('all');
+                          setSelectedMatchModeKey(null);
+                        }}
+                        className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-colors tabular-nums ${
+                          matchGameFilter === 'all'
+                            ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
+                            : 'bg-neutral-900 border-neutral-800 text-neutral-400 hover:text-white'
                         }`}
                       >
-                        All Modes
+                        All Games ({matches.length})
                       </button>
-                      {availableModesForFilter.map((modeName) => (
-                        <button
-                          key={modeName}
-                          type="button"
-                          onClick={() => setMatchModeFilter(modeName)}
-                          className={`px-3 py-1.5 rounded-xl text-[9px] font-black uppercase tracking-wider whitespace-nowrap shrink-0 border ${
-                            matchModeFilter.toLowerCase() === modeName.toLowerCase()
-                              ? 'bg-amber-500/20 border-amber-500 text-amber-300'
-                              : 'bg-neutral-900/60 border-neutral-800 text-neutral-500 hover:text-neutral-300'
-                          }`}
-                        >
-                          {modeName}
-                        </button>
-                      ))}
+                      {gamesList.map((g) => {
+                        const count = matches.filter((m) => (m.gameId || 'freefire') === g.id).length;
+                        return (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() => {
+                              setMatchGameFilter(g.id);
+                              setSelectedMatchModeKey(null);
+                            }}
+                            className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-colors tabular-nums ${
+                              matchGameFilter === g.id
+                                ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
+                                : 'bg-neutral-900 border-neutral-800 text-neutral-400 hover:text-white'
+                            }`}
+                          >
+                            {g.title} ({count})
+                          </button>
+                        );
+                      })}
                     </div>
-                  )}
 
-                  {/* Match Status Filters */}
-                  <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
-                    {[
-                      { id: 'all', label: `All (${matchesByMode.length})` },
-                      {
-                        id: 'upcoming',
-                        label: `Upcoming (${matchesByMode.filter(m => !m.status || m.status === 'upcoming' || m.status === 'active').length})`
-                      },
-                      {
-                        id: 'ongoing',
-                        label: `Ongoing (${matchesByMode.filter(m => m.status === 'ongoing').length})`
-                      },
-                      {
-                        id: 'completed',
-                        label: `Completed (${matchesByMode.filter(m => m.status === 'completed').length})`
-                      },
-                      {
-                        id: 'cancelled',
-                        label: `Cancelled (${matchesByMode.filter(m => m.status === 'cancelled').length})`
-                      },
-                      {
-                        id: 'need_room',
-                        label: `Need Room ID (${matchesByMode.filter(m => (!m.roomId || !m.roomPassword) && m.status !== 'completed' && m.status !== 'cancelled').length})`
-                      },
-                      {
-                        id: 'room_ready',
-                        label: `Room Ready (${matchesByMode.filter(m => m.roomId && m.roomPassword && m.status !== 'completed' && m.status !== 'cancelled').length})`
-                      }
-                    ].map((filterItem) => (
-                      <button
-                        key={filterItem.id}
-                        onClick={() => setMatchStatusFilter(filterItem.id as any)}
-                        className={`px-3.5 py-2 rounded-xl text-[9px] font-black uppercase tracking-wider whitespace-nowrap shrink-0 transition-all border ${
-                          matchStatusFilter === filterItem.id
-                            ? 'bg-purple-600/20 border-purple-500 text-purple-300 shadow-sm'
-                            : 'bg-neutral-900/80 border-neutral-800 text-neutral-500 hover:text-neutral-300'
-                        }`}
-                      >
-                        {filterItem.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                    {/* Search Bar */}
+                    <div className="relative">
+                      <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-500" size={16} />
+                      <input
+                        type="text"
+                        placeholder="Search Match ID (#012), Title, Mode (BR Duo) or Map..."
+                        value={searchTerm}
+                        onChange={(e) => setSearchTerm(e.target.value)}
+                        className="w-full h-11 bg-neutral-900 border border-neutral-800 rounded-xl pl-10 pr-4 text-xs font-semibold outline-none focus:border-purple-500 text-white"
+                      />
+                    </div>
 
-                <div className="space-y-4">
-                  {(() => {
-                    const filteredMatchesList = matchesByMode.filter(m => {
-                      const gameTitle = String(m.gameName || gamesById[m.gameId || 'freefire']?.title || m.gameId || '');
-                      const matchText = `${String(m.displayId || '')} ${String(m.title || '')} ${String(m.section || '')} ${String(m.map || '')} ${gameTitle}`;
-                      const matchesSearch = matchText.toLowerCase().includes(String(searchTerm || '').toLowerCase());
-                      if (!matchesSearch) return false;
+                    {matchOverviewView === 'modes' && !searchTerm.trim() ? (
+                      /* Separate Mode Cards Grid: BR SOLO, BR DUO, BR SQUAD, CS, LONE WOLF... */
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                        {modeFolders.map((folder) => {
+                          const activeCount = folder.upcomingCount + folder.ongoingCount;
+                          return (
+                            <div
+                              key={folder.key}
+                              className="bg-neutral-900 border border-neutral-800 hover:border-neutral-700 rounded-2xl overflow-hidden flex flex-col justify-between transition-colors"
+                            >
+                              {/* Card Clickable Body */}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedMatchModeKey(folder.key);
+                                  setMatchStatusFilter('all');
+                                }}
+                                className="p-4 text-left w-full flex items-start gap-3 hover:bg-neutral-800/35 transition-colors"
+                              >
+                                <div className="w-12 h-12 rounded-xl overflow-hidden bg-neutral-950 border border-neutral-800 shrink-0 flex items-center justify-center">
+                                  {folder.image ? (
+                                    <SafeImage
+                                      src={folder.image}
+                                      alt={folder.title}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <Layers size={20} className="text-purple-400" />
+                                  )}
+                                </div>
 
-                      if (matchStatusFilter === 'upcoming') {
-                        return !m.status || m.status === 'upcoming' || m.status === 'active';
-                      }
-                      if (matchStatusFilter === 'ongoing') {
-                        return m.status === 'ongoing';
-                      }
-                      if (matchStatusFilter === 'completed') {
-                        return m.status === 'completed';
-                      }
-                      if (matchStatusFilter === 'cancelled') {
-                        return m.status === 'cancelled';
-                      }
-                      if (matchStatusFilter === 'need_room') {
-                        return (!m.roomId || !m.roomPassword) && m.status !== 'completed' && m.status !== 'cancelled';
-                      }
-                      if (matchStatusFilter === 'room_ready') {
-                        return m.roomId && m.roomPassword && m.status !== 'completed' && m.status !== 'cancelled';
-                      }
-                      return true;
-                    });
-                    const visibleMatchesList = filteredMatchesList.slice(0, visibleMatchesLimit);
-                    return (
-                      <>
-                        {visibleMatchesList.map((m) => {
-                      const hasRoomCreds = Boolean(m.roomId && m.roomPassword);
-                      const normalizedStatus = m.status === 'active' || !m.status ? 'upcoming' : m.status;
-                      const cardGameTitle = String(m.gameName || gamesById[m.gameId || 'freefire']?.title || m.gameId || 'Free Fire').toUpperCase();
-                      return (
-                        <div key={m.id} className="p-5 bg-neutral-900 border border-neutral-800 rounded-3xl relative overflow-hidden group shadow-lg">
-                          <div className="flex items-center justify-between gap-2 mb-2.5">
-                             <div className="flex items-center gap-2 min-w-0">
-                               <span className="text-[10px] font-black text-purple-400">
-                                 {m.displayId || '#000'}
-                               </span>
-                               <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 shrink-0">
-                                 {cardGameTitle}
-                               </span>
-                               <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 truncate">
-                                 {m.section || m.mode || 'Battle Royale'}
-                               </span>
-                             </div>
-                           <div className="flex items-center gap-1.5 shrink-0">
-                             <button
-                               type="button"
-                               disabled={isProcessing}
-                               onClick={(e) => {
-                                 e.preventDefault();
-                                 e.stopPropagation();
-                                 void handleToggleMatchAutoRepeat(m);
-                               }}
-                               className={`px-2 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider border flex items-center gap-1 transition-all disabled:opacity-50 ${
-                                 m.autoRepeatEnabled
-                                   ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/30'
-                                   : 'bg-neutral-800/80 border-neutral-700 text-neutral-400 hover:text-white'
-                               }`}
-                               title="Toggle Auto Next-Date Match ON/OFF"
-                             >
-                               <Repeat size={11} />
-                               <span>{m.autoRepeatEnabled ? 'Auto ON' : 'Auto OFF'}</span>
-                             </button>
-                             <button 
-                               onClick={(e) => {
-                                 e.preventDefault();
-                                 e.stopPropagation();
-                                 handleDuplicateMatch(m);
-                               }}
-                               className="p-2 bg-purple-500/10 text-purple-500 rounded-lg hover:bg-purple-500 transition-colors hover:text-white"
-                               title="Duplicate Match"
-                             >
-                               <Copy size={14} />
-                             </button>
-                             <button 
-                               onClick={(e) => {
-                                 e.preventDefault();
-                                 e.stopPropagation();
-                                 handleEditMatch(m);
-                               }}
-                               className="p-2 bg-blue-500/10 text-blue-500 rounded-lg hover:bg-blue-500 transition-colors hover:text-white"
-                               title="Edit Match"
-                             >
-                               <Edit2 size={14} />
-                             </button>
-                             <button 
-                               onClick={(e) => {
-                                 e.stopPropagation();
-                                 setIsDeleteConfirmOpen({ isOpen: true, matchId: m.id });
-                               }}
-                               className="p-2 bg-red-500/10 text-red-500 rounded-lg hover:bg-red-500 transition-colors hover:text-white"
-                               title="Delete Match"
-                             >
-                               <Trash2 size={14} />
-                             </button>
-                           </div>
-                        </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <h4 className="text-sm font-bold text-white truncate">
+                                      {folder.title}
+                                    </h4>
+                                    <ChevronRight size={16} className="text-neutral-500 shrink-0" />
+                                  </div>
 
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                          <h4 className="text-sm font-black italic text-white truncate">{m.title}</h4>
-                          <span className={`text-[9px] font-black uppercase tracking-wider whitespace-nowrap shrink-0 ${
-                            normalizedStatus === 'cancelled'
-                              ? 'text-red-400'
-                              : normalizedStatus === 'completed'
-                              ? 'text-emerald-400'
-                              : normalizedStatus === 'ongoing'
-                              ? 'text-amber-400'
-                              : 'text-blue-400'
-                          }`}>
-                            {normalizedStatus === 'ongoing' ? 'Ongoing' : normalizedStatus}
-                          </span>
-                        </div>
+                                  <p className="text-xs text-neutral-400 truncate mt-0.5">
+                                    {folder.gameTitle}
+                                    {folder.subtitle ? ` · ${folder.subtitle}` : ''}
+                                  </p>
 
-                        <div className="flex gap-4 mb-4">
-                          <div className="flex items-center gap-1.5 text-neutral-400">
-                            <Clock size={12} className="text-neutral-500" />
-                            <span className="text-[9px] font-black uppercase tracking-widest">{formatMatchTime(m.time)}</span>
-                          </div>
-                          <div className="flex items-center gap-1.5 text-neutral-400">
-                            <MapIcon size={12} className="text-neutral-500" />
-                            <span className="text-[9px] font-black uppercase tracking-widest">{m.map}</span>
-                          </div>
-                        </div>
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-2 text-xs tabular-nums">
+                                    {activeCount > 0 ? (
+                                      <span className="font-semibold text-neutral-200">
+                                        {folder.upcomingCount} Upcoming · {folder.ongoingCount} Live
+                                      </span>
+                                    ) : (
+                                      <span className="text-neutral-500">
+                                        {folder.totalCount > 0
+                                          ? `${folder.totalCount} Past Match${folder.totalCount > 1 ? 'es' : ''}`
+                                          : 'No matches yet'}
+                                      </span>
+                                    )}
+                                    {folder.needRoomCount > 0 && (
+                                      <span className="text-amber-400 font-semibold">
+                                        · Room Pending ({folder.needRoomCount})
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </button>
 
-                        <div className="flex items-center justify-between py-3 border-y border-neutral-800/80">
-                          <div>
-                            <p className="text-[8px] font-black uppercase tracking-widest text-neutral-500 mb-0.5">Players Joined</p>
-                            <p className="text-xs font-black italic text-white">{m.playersCount || 0}/{m.totalSlots || m.maxPlayers || 0}</p>
-                          </div>
-                          <div>
-                            <p className="text-[8px] font-black uppercase tracking-widest text-neutral-500 mb-0.5">Entry Fee</p>
-                            <p className="text-xs font-black text-emerald-400 italic leading-none">{m.entryFee === 0 ? 'FREE' : `₹${m.entryFee}`}</p>
-                          </div>
-                          <div>
-                            <p className="text-[8px] font-black uppercase tracking-widest text-neutral-500 mb-0.5">Prize Pool</p>
-                            <p className="text-xs font-black text-amber-400 italic leading-none">{m.prizeType === 'perKill' ? `₹${m.perKillAmount}/kill` : `₹${m.prizePool}`}</p>
-                          </div>
-                        </div>
+                              {/* Card Bottom Action Bar: Auto Daily Toggle + Quick Create */}
+                              <div className="px-4 py-2.5 bg-black/40 border-t border-neutral-800/80 flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  disabled={isProcessing}
+                                  onClick={() => void handleModeAutoSwitch(folder)}
+                                  className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold border flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap ${
+                                    folder.isAutoActive
+                                      ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300 hover:bg-emerald-500/25'
+                                      : 'bg-neutral-800/90 border-neutral-700 text-neutral-400 hover:text-white'
+                                  }`}
+                                  title="Daily 12:00 AM Auto Next-Date Match"
+                                >
+                                  <Repeat size={12} />
+                                  <span>{folder.isAutoActive ? 'Auto ON' : 'Auto OFF'}</span>
+                                </button>
 
-                        {/* Room Credentials Banner */}
-                        <div className="mt-4 p-3.5 rounded-2xl border bg-black/60 flex flex-col gap-2.5">
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <Key size={14} className={hasRoomCreds ? "text-emerald-400" : "text-amber-400"} />
-                              <span className="text-[10px] font-black uppercase tracking-widest text-neutral-300">Room Credentials</span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      navigate(
+                                        `/admin/match/create?gameId=${encodeURIComponent(folder.gameId)}&modeDocId=${encodeURIComponent(folder.modeDocId)}`
+                                      )
+                                    }
+                                    className="min-h-[34px] px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+                                  >
+                                    <Plus size={12} />
+                                    <span>Add</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedMatchModeKey(folder.key);
+                                      setMatchStatusFilter('all');
+                                    }}
+                                    className="min-h-[34px] px-3 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/35 text-purple-300 text-[11px] font-bold whitespace-nowrap"
+                                  >
+                                    Manage
+                                  </button>
+                                </div>
+                              </div>
                             </div>
-                            {hasRoomCreds ? (
-                              <span className="text-[8px] font-black uppercase tracking-wider text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
-                                Declared & Live
-                              </span>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      /* Search results OR explicit All List view */
+                      (() => {
+                        const allFiltered = applySearchAndStatusFilter(matchesByGame);
+                        const visibleAll = allFiltered.slice(0, visibleMatchesLimit);
+                        return (
+                          <div className="space-y-4">
+                            <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                              {[
+                                { id: 'all', label: `All (${matchesByGame.length})` },
+                                {
+                                  id: 'upcoming',
+                                  label: `Upcoming (${matchesByGame.filter((m) => !m.status || m.status === 'upcoming' || m.status === 'active').length})`,
+                                },
+                                {
+                                  id: 'ongoing',
+                                  label: `Live (${matchesByGame.filter((m) => m.status === 'ongoing').length})`,
+                                },
+                                {
+                                  id: 'completed',
+                                  label: `Completed (${matchesByGame.filter((m) => m.status === 'completed').length})`,
+                                },
+                                {
+                                  id: 'need_room',
+                                  label: `Room Pending (${matchesByGame.filter((m) => (!m.roomId || !m.roomPassword) && m.status !== 'completed' && m.status !== 'cancelled').length})`,
+                                },
+                              ].map((tab) => (
+                                <button
+                                  key={tab.id}
+                                  type="button"
+                                  onClick={() => setMatchStatusFilter(tab.id as any)}
+                                  className={`min-h-[36px] px-3 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-colors tabular-nums ${
+                                    matchStatusFilter === tab.id
+                                      ? 'bg-purple-600 border-purple-500 text-white'
+                                      : 'bg-neutral-900 border-neutral-800 text-neutral-400 hover:text-white'
+                                  }`}
+                                >
+                                  {tab.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            {visibleAll.length === 0 ? (
+                              <div className="p-8 rounded-2xl bg-neutral-900/70 border border-neutral-800 text-center text-xs text-neutral-400">
+                                Koi match nahi mila.
+                              </div>
                             ) : (
-                              <span className="text-[8px] font-black uppercase tracking-wider text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
-                                Pending
-                              </span>
+                              <div className="space-y-3.5">
+                                {visibleAll.map((m) => renderSimpleMatchCard(m))}
+                                {allFiltered.length > visibleMatchesLimit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setVisibleMatchesLimit((prev) => prev + 40)}
+                                    className="w-full py-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs font-bold text-purple-400 hover:bg-neutral-800"
+                                  >
+                                    Show More ({allFiltered.length - visibleMatchesLimit} remaining)
+                                  </button>
+                                )}
+                              </div>
                             )}
                           </div>
-
-                          {hasRoomCreds ? (
-                            <div className="grid grid-cols-2 gap-2 bg-neutral-900/90 p-2.5 rounded-xl border border-neutral-800">
-                              <div className="flex items-center justify-between pr-1">
-                                <div>
-                                  <p className="text-[7px] font-black text-neutral-500 uppercase">Room ID</p>
-                                  <p className="text-xs font-black text-white font-mono">{m.roomId}</p>
-                                </div>
-                                <button 
-                                  onClick={() => handleCopyCredential(m.roomId!, `room_${m.id}`)}
-                                  className="p-1 text-neutral-400 hover:text-white"
-                                  title="Copy Room ID"
-                                >
-                                  {copiedKey === `room_${m.id}` ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-                                </button>
-                              </div>
-                              <div className="flex items-center justify-between pr-1 border-l border-neutral-800 pl-2">
-                                <div>
-                                  <p className="text-[7px] font-black text-neutral-500 uppercase">Password</p>
-                                  <p className="text-xs font-black text-white font-mono">{m.roomPassword}</p>
-                                </div>
-                                <button 
-                                  onClick={() => handleCopyCredential(m.roomPassword!, `pass_${m.id}`)}
-                                  className="p-1 text-neutral-400 hover:text-white"
-                                  title="Copy Password"
-                                >
-                                  {copiedKey === `pass_${m.id}` ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <p className="text-[9px] font-bold text-neutral-500 italic">
-                              Room ID & Password not declared yet. Click below to publish credentials to players.
-                            </p>
-                          )}
-
-                          {/* Quick Inline Inputs */}
-                          <div className="flex items-center gap-2 pt-1">
-                            <input 
-                              type="text" 
-                              placeholder="Room ID"
-                              defaultValue={m.roomId || ''}
-                              id={`quick_room_${m.id}`}
-                              className="flex-1 bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2 text-[10px] font-bold text-white outline-none focus:border-purple-500 placeholder:text-neutral-600"
-                            />
-                            <input 
-                              type="text" 
-                              placeholder="Pass"
-                              defaultValue={m.roomPassword || ''}
-                              id={`quick_pass_${m.id}`}
-                              className="flex-1 bg-neutral-900 border border-neutral-800 rounded-xl px-3 py-2 text-[10px] font-bold text-white outline-none focus:border-purple-500 placeholder:text-neutral-600"
-                            />
-                            <button
-                              onClick={async () => {
-                                try {
-                                  const idInput = document.getElementById(`quick_room_${m.id}`) as HTMLInputElement;
-                                  const passInput = document.getElementById(`quick_pass_${m.id}`) as HTMLInputElement;
-                                  const rId = idInput ? idInput.value.trim() : '';
-                                  const rPass = passInput ? passInput.value.trim() : '';
-                                  const updates: any = { 
-                                    roomId: rId, 
-                                    roomPassword: rPass, 
-                                    updatedAt: serverTimestamp() 
-                                  };
-                                  if (rId && m.status === 'upcoming') {
-                                    updates.status = 'ongoing';
-                                  }
-                                  await updateDoc(doc(db, 'matches', m.id), updates);
-
-                                  const credsChanged =
-                                    rId !== (m.roomId || '').trim() ||
-                                    rPass !== (m.roomPassword || '').trim();
-                                  if ((rId || rPass) && credsChanged) {
-                                    try {
-                                      await notifyRoomCredentials({
-                                        matchId: m.id,
-                                        matchTitle: m.title,
-                                        roomId: rId,
-                                        roomPassword: rPass,
-                                      });
-                                    } catch (notifErr) {
-                                      console.warn('Could not push inline room notification:', notifErr);
-                                    }
-                                  }
-
-                                  showAdminToast('success', 'Room credentials updated & joined players notified!');
-                                } catch (err: any) {
-                                  console.error('Quick room save error:', err);
-                                  showAdminToast('error', err?.message || 'Failed to update room credentials.');
-                                }
-                              }}
-                              className="p-2.5 bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl border border-neutral-700 active:scale-95 transition-all"
-                              title="Save Credentials Quick"
-                            >
-                              <Save size={13} />
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Quick Match Status Switcher: Upcoming | Ongoing | Completed | Cancel */}
-                        <div className="mt-4 pt-3 border-t border-neutral-800/80 space-y-2">
-                          <p className="text-[9px] font-black uppercase tracking-widest text-neutral-500">
-                            Match Status Controls
-                          </p>
-                          <div className="grid grid-cols-4 gap-1.5">
-                            <button
-                              type="button"
-                              disabled={isProcessing || normalizedStatus === 'cancelled'}
-                              onClick={() => handleQuickMatchStatusChange(m, 'upcoming')}
-                              className={`min-h-[38px] px-2 rounded-xl text-[9px] font-black uppercase tracking-wider border whitespace-nowrap transition-colors disabled:opacity-45 ${
-                                normalizedStatus === 'upcoming'
-                                  ? 'bg-blue-500/20 border-blue-500 text-blue-300'
-                                  : 'bg-black/60 border-neutral-800 text-neutral-400 hover:text-white'
-                              }`}
-                            >
-                              Upcoming
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isProcessing || normalizedStatus === 'cancelled'}
-                              onClick={() => handleQuickMatchStatusChange(m, 'ongoing')}
-                              className={`min-h-[38px] px-2 rounded-xl text-[9px] font-black uppercase tracking-wider border whitespace-nowrap transition-colors disabled:opacity-45 ${
-                                normalizedStatus === 'ongoing'
-                                  ? 'bg-amber-500/20 border-amber-500 text-amber-300'
-                                  : 'bg-black/60 border-neutral-800 text-neutral-400 hover:text-white'
-                              }`}
-                            >
-                              Ongoing
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isProcessing || normalizedStatus === 'cancelled'}
-                              onClick={() => handleQuickMatchStatusChange(m, 'completed')}
-                              className={`min-h-[38px] px-2 rounded-xl text-[9px] font-black uppercase tracking-wider border whitespace-nowrap transition-colors disabled:opacity-45 ${
-                                normalizedStatus === 'completed'
-                                  ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
-                                  : 'bg-black/60 border-neutral-800 text-neutral-400 hover:text-white'
-                              }`}
-                            >
-                              Completed
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isProcessing || normalizedStatus === 'cancelled' || normalizedStatus === 'completed'}
-                              onClick={() => setIsCancelConfirmOpen({ isOpen: true, match: m })}
-                              className={`min-h-[38px] px-2 rounded-xl text-[9px] font-black uppercase tracking-wider border whitespace-nowrap transition-colors disabled:opacity-45 ${
-                                normalizedStatus === 'cancelled'
-                                  ? 'bg-red-500/25 border-red-500 text-red-300'
-                                  : 'bg-red-500/10 border-red-500/30 text-red-400 hover:bg-red-500/20'
-                              }`}
-                            >
-                              {normalizedStatus === 'cancelled' ? 'Cancelled' : 'Cancel'}
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Action Buttons: Declare Room Modal & Declare Result */}
-                        <div className="grid grid-cols-2 gap-2 mt-3">
-                          <button 
-                            onClick={() => handleOpenDeclareRoomModal(m)}
-                            disabled={normalizedStatus === 'cancelled'}
-                            className="py-3 bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-purple-300 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-2 active:scale-[0.98] transition-all disabled:opacity-45"
-                          >
-                            <Key size={13} className="text-purple-400" />
-                            {hasRoomCreds ? 'Edit Room Info' : 'Declare Room'}
-                          </button>
-
-                          {normalizedStatus === 'cancelled' ? (
-                            <div className="py-3 bg-red-500/10 border border-red-500/25 rounded-xl text-[10px] font-black uppercase tracking-wider text-red-400 text-center flex items-center justify-center gap-1.5">
-                              <XCircle size={13} />
-                              Cancelled &amp; Refunded
-                            </div>
-                          ) : normalizedStatus !== 'completed' ? (
-                            <button 
-                              onClick={() => handleDeclareResult(m)}
-                              className="py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[10px] font-black uppercase tracking-wider shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
-                            >
-                              <Trophy size={13} />
-                              Declare Result
-                            </button>
-                          ) : (
-                            <div className="py-3 bg-neutral-800/60 border border-neutral-800 rounded-xl text-[10px] font-black uppercase tracking-wider text-neutral-500 text-center flex items-center justify-center gap-1.5">
-                              <CheckCheck size={13} className="text-emerald-500" />
-                              Result Declared
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      );
-                    })}
-                        {filteredMatchesList.length > visibleMatchesLimit && (
-                          <button
-                            type="button"
-                            onClick={() => setVisibleMatchesLimit((prev) => prev + 40)}
-                            className="w-full py-3 rounded-2xl bg-neutral-900 border border-neutral-800 text-xs font-black uppercase tracking-wider text-purple-400 hover:bg-neutral-800"
-                          >
-                            Show More Matches ({filteredMatchesList.length - visibleMatchesLimit} remaining)
-                          </button>
-                        )}
-                      </>
-                    );
-                  })()}
-                </div>
+                        );
+                      })()
+                    )}
+                  </div>
+                )}
               </motion.div>
             );
           })()}
@@ -7618,6 +7792,137 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
             </motion.div>
           </div>
         )}
+      </AnimatePresence>
+
+      {/* Joined Players Modal (Admin View) */}
+      <AnimatePresence>
+        {selectedJoinedPlayersMatch && (() => {
+          const liveMatch =
+            matches.find((item) => item.id === selectedJoinedPlayersMatch.id) || selectedJoinedPlayersMatch;
+          const rawPlayers: any[] = Array.isArray(liveMatch.players) ? liveMatch.players : [];
+          const q = joinedPlayersSearch.trim().toLowerCase();
+          const filteredPlayers = rawPlayers.filter((p, idx) => {
+            if (!q) return true;
+            const linked = p?.userId ? users.find((u) => u.id === p.userId) : undefined;
+            const text = `${p?.ign || ''} ${p?.gameName || ''} ${p?.username || ''} ${linked?.username || ''} ${p?.inGameUid || ''} ${p?.slot || idx + 1}`.toLowerCase();
+            return text.includes(q);
+          });
+
+          return (
+            <div
+              className="fixed inset-0 bg-black/85 backdrop-blur-sm z-[78] flex items-center justify-center p-4"
+              onClick={() => {
+                setSelectedJoinedPlayersMatch(null);
+                setJoinedPlayersSearch('');
+              }}
+            >
+              <motion.div
+                initial={{ scale: 0.94, opacity: 0, y: 12 }}
+                animate={{ scale: 1, opacity: 1, y: 0 }}
+                exit={{ scale: 0.94, opacity: 0, y: 12 }}
+                className="w-full max-w-md bg-neutral-900 border border-neutral-800 rounded-3xl p-5 shadow-2xl flex flex-col max-h-[84vh]"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between gap-3 pb-3.5 border-b border-neutral-800">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
+                      <UsersIcon size={18} />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-white truncate">
+                        Joined Players ({rawPlayers.length}/{liveMatch.totalSlots || liveMatch.maxPlayers || 0})
+                      </h3>
+                      <p className="text-xs text-neutral-400 truncate">
+                        {liveMatch.displayId || '#000'} · {liveMatch.title}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedJoinedPlayersMatch(null);
+                      setJoinedPlayersSearch('');
+                    }}
+                    className="w-9 h-9 rounded-xl bg-neutral-800 text-neutral-400 hover:text-white flex items-center justify-center shrink-0"
+                    aria-label="Close joined players"
+                  >
+                    &times;
+                  </button>
+                </div>
+
+                <div className="relative my-3.5">
+                  <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-500" />
+                  <input
+                    type="text"
+                    placeholder="Search player name, IGN, username or slot..."
+                    value={joinedPlayersSearch}
+                    onChange={(e) => setJoinedPlayersSearch(e.target.value)}
+                    className="w-full h-10 bg-black border border-neutral-800 rounded-xl pl-9 pr-3 text-xs font-semibold text-white outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                <div className="flex-1 overflow-y-auto space-y-2 pr-0.5">
+                  {rawPlayers.length === 0 ? (
+                    <div className="py-12 text-center text-neutral-400 space-y-1.5">
+                      <UsersIcon size={28} className="mx-auto opacity-40" />
+                      <p className="text-xs font-bold text-neutral-300">Abhi tak koi user join nahi hua hai</p>
+                      <p className="text-[11px] text-neutral-500">Jab players join karenge toh unka naam yahan dikhega.</p>
+                    </div>
+                  ) : filteredPlayers.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-neutral-400">
+                      &quot;{joinedPlayersSearch}&quot; se koi player nahi mila.
+                    </div>
+                  ) : (
+                    filteredPlayers.map((p, idx) => {
+                      const linked = p?.userId ? users.find((u) => u.id === p.userId) : undefined;
+                      const displayIgn = p?.ign || p?.gameName || p?.inGameName || linked?.ign || p?.username || linked?.username || `Player ${idx + 1}`;
+                      const acctName = linked?.username || p?.username || '';
+                      const slotNum = p?.slot || p?.slotNumber || idx + 1;
+                      return (
+                        <div
+                          key={`${p?.userId || 'p'}_${slotNum}_${idx}`}
+                          className="p-3 rounded-xl bg-black/60 border border-neutral-800 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="min-w-[36px] h-8 px-2 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-300 text-xs font-bold flex items-center justify-center tabular-nums shrink-0">
+                              #{slotNum}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-white truncate">{displayIgn}</p>
+                              <p className="text-[11px] text-neutral-400 truncate">
+                                {acctName ? `@${acctName}` : 'Registered Player'}
+                                {p?.inGameUid ? ` · UID: ${p.inGameUid}` : ''}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-semibold text-emerald-400 shrink-0">
+                            Joined
+                          </span>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="pt-3 mt-3 border-t border-neutral-800 flex items-center justify-between">
+                  <span className="text-xs text-neutral-400 tabular-nums">
+                    Showing {filteredPlayers.length} of {rawPlayers.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedJoinedPlayersMatch(null);
+                      setJoinedPlayersSearch('');
+                    }}
+                    className="min-h-[38px] px-4 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white text-xs font-bold"
+                  >
+                    Close
+                  </button>
+                </div>
+              </motion.div>
+            </div>
+          );
+        })()}
       </AnimatePresence>
 
       {/* Add New Game Mode Section Rules Modal */}

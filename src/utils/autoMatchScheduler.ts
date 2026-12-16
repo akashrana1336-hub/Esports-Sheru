@@ -112,12 +112,33 @@ export function getLocalDateKey(input: Date | string): string {
 }
 
 export function getDefaultTodayMatchDateTime(now = new Date()): string {
-  // Default to 20:00 today, or next full hour +1 if already 19:00 or later
+  // Default to 20:00 today, or next full hour if 19:00–22:59; never overflow past 23:55 today
   const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 20, 0, 0, 0);
-  if (now.getHours() >= 19) {
-    target.setHours(now.getHours() + 1, 0, 0, 0);
+  const currentHour = now.getHours();
+  if (currentHour >= 23) {
+    target.setHours(23, 55, 0, 0);
+  } else if (currentHour >= 19) {
+    target.setHours(currentHour + 1, 0, 0, 0);
   }
   return formatLocalDateTime(target);
+}
+
+/**
+ * Returns milliseconds remaining until 5 seconds after next 12:00 AM midnight (`00:00:05`),
+ * so daily next-date auto-matches fire immediately after 12:00 AM.
+ */
+export function getMsUntilNextMidnight(nowMs = Date.now()): number {
+  const now = new Date(nowMs);
+  const nextMidnight = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+    0,
+    0,
+    5,
+    0
+  );
+  return Math.max(1000, nextMidnight.getTime() - nowMs);
 }
 
 export function extractClockTime(timeStr: string): string {

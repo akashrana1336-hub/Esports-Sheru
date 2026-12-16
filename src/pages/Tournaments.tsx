@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useParams, useSearchParams } from 'react-router-dom';
-import { ChevronLeft, Loader2, Gamepad, X, Trophy, Star, Plus } from 'lucide-react';
+import { ChevronLeft, Loader2, Gamepad, X, Trophy, Star, Plus, Users, Search } from 'lucide-react';
 import { Game, Page, Tournament } from '../types';
 import { GAMES } from '../constants';
 import { db, auth, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -82,6 +82,8 @@ export default function Tournaments({ onPageChange, joinedMatchIds }: Tournament
   const statusParam = searchParams.get('status') as 'upcoming' | 'ongoing' | 'completed' | null;
   const [activeTab, setActiveTab] = useState<'upcoming' | 'ongoing' | 'completed'>(statusParam || 'upcoming');
   const [showIdPass, setShowIdPass] = useState<{ isOpen: boolean; roomId?: string; roomPass?: string }>({ isOpen: false });
+  const [selectedJoinedMatch, setSelectedJoinedMatch] = useState<Tournament | null>(null);
+  const [joinedSearch, setJoinedSearch] = useState('');
 
   useEffect(() => {
     if (statusParam && (statusParam === 'upcoming' || statusParam === 'ongoing' || statusParam === 'completed')) {
@@ -680,49 +682,65 @@ export default function Tournaments({ onPageChange, joinedMatchIds }: Tournament
                       </div>
                     </div>
 
-                    {/* Prominent Action Button (Right) */}
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (isCompleted) {
-                          if (isJoined) {
-                            setSelectedResultsMatch(t);
-                            return;
+                    {/* Action Buttons (Right): Joined Players + Join/ID Pass */}
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setJoinedSearch('');
+                          setSelectedJoinedMatch(t);
+                        }}
+                        className="px-3 py-2 rounded-xl bg-neutral-100 hover:bg-neutral-200 border border-neutral-200 text-neutral-800 text-xs font-bold flex items-center gap-1.5 transition-colors tabular-nums"
+                        title="View Joined Players"
+                      >
+                        <Users size={13} className="text-blue-600" />
+                        <span>Joined ({playersCount})</span>
+                      </button>
+
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (isCompleted) {
+                            if (isJoined) {
+                              setSelectedResultsMatch(t);
+                              return;
+                            }
+                          } else if (isOngoing) {
+                            if (isJoined) {
+                              setShowIdPass({ isOpen: true, roomId: t.roomId, roomPass: t.roomPassword });
+                              return;
+                            }
                           }
-                        } else if (isOngoing) {
-                          if (isJoined) {
-                            setShowIdPass({ isOpen: true, roomId: t.roomId, roomPass: t.roomPassword });
-                            return;
-                          }
-                        }
-                        onPageChange(Page.MATCH_DETAILS, t.id);
-                      }}
-                      className={`px-6 sm:px-7 py-2 rounded-xl text-xs sm:text-sm font-bold tracking-wide shadow-md transition-all shrink-0 active:scale-95 ${
-                        isCompleted
+                          onPageChange(Page.MATCH_DETAILS, t.id);
+                        }}
+                        className={`px-5 sm:px-6 py-2 rounded-xl text-xs sm:text-sm font-bold tracking-wide shadow-md transition-all shrink-0 active:scale-95 ${
+                          isCompleted
+                            ? isJoined
+                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                              : 'bg-neutral-300 text-neutral-600 cursor-default'
+                            : isOngoing
+                            ? isJoined
+                              ? 'bg-amber-500 hover:bg-amber-600 text-white'
+                              : 'bg-neutral-300 text-neutral-600 cursor-not-allowed'
+                            : isJoined
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            : 'bg-[#4285f4] hover:bg-[#3367d6] text-white'
+                        }`}
+                      >
+                        {isCompleted
                           ? isJoined
-                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                            : 'bg-neutral-300 text-neutral-600 cursor-default'
+                            ? 'Results'
+                            : 'Finished'
                           : isOngoing
                           ? isJoined
-                            ? 'bg-amber-500 hover:bg-amber-600 text-white'
-                            : 'bg-neutral-300 text-neutral-600 cursor-not-allowed'
+                            ? 'ID Pass'
+                            : 'Live'
                           : isJoined
-                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                          : 'bg-[#4285f4] hover:bg-[#3367d6] text-white'
-                      }`}
-                    >
-                      {isCompleted
-                        ? isJoined
-                          ? 'Results'
-                          : 'Finished'
-                        : isOngoing
-                        ? isJoined
-                          ? 'ID Pass'
-                          : 'Live'
-                        : isJoined
-                        ? 'Joined'
-                        : 'Join'}
-                    </button>
+                          ? 'Joined'
+                          : 'Join'}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </motion.div>
@@ -1086,6 +1104,128 @@ export default function Tournaments({ onPageChange, joinedMatchIds }: Tournament
             </motion.div>
           </motion.div>
         )}
+      </AnimatePresence>
+
+      {/* Joined Players Modal */}
+      <AnimatePresence>
+        {selectedJoinedMatch && (() => {
+          const liveMatch = tournaments.find((item) => item.id === selectedJoinedMatch.id) || selectedJoinedMatch;
+          const rawPlayers: any[] = Array.isArray(liveMatch.players) ? liveMatch.players : [];
+          const q = joinedSearch.trim().toLowerCase();
+          const filteredPlayers = rawPlayers.filter((p, idx) => {
+            if (!q) return true;
+            const txt = `${p?.ign || ''} ${p?.gameName || ''} ${p?.username || ''} ${p?.slot || idx + 1}`.toLowerCase();
+            return txt.includes(q);
+          });
+
+          return (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-black/85 backdrop-blur-xs"
+              onClick={() => {
+                setSelectedJoinedMatch(null);
+                setJoinedSearch('');
+              }}
+            >
+              <motion.div
+                initial={{ scale: 0.94, y: 16 }}
+                animate={{ scale: 1, y: 0 }}
+                exit={{ scale: 0.94, y: 16 }}
+                className="w-full max-w-sm bg-[#09152b] border border-[#1b3464] rounded-3xl p-5 shadow-2xl flex flex-col max-h-[82vh]"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#1b3464]">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-2xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+                      <Users size={18} />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-white truncate">
+                        Joined Players ({rawPlayers.length}/{liveMatch.totalSlots || liveMatch.maxPlayers || 0})
+                      </h3>
+                      <p className="text-[11px] text-neutral-400 truncate">
+                        {liveMatch.title}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedJoinedMatch(null);
+                      setJoinedSearch('');
+                    }}
+                    className="p-1.5 bg-[#122347] text-neutral-400 rounded-xl hover:text-white transition-colors"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+
+                <div className="relative my-3">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
+                  <input
+                    type="text"
+                    placeholder="Search player name or slot..."
+                    value={joinedSearch}
+                    onChange={(e) => setJoinedSearch(e.target.value)}
+                    className="w-full h-10 bg-[#0d1e3d] border border-[#1b3464] rounded-xl pl-9 pr-3 text-xs text-white placeholder:text-neutral-500 outline-none focus:border-blue-400"
+                  />
+                </div>
+
+                <div className="flex-1 overflow-y-auto no-scrollbar space-y-2 pr-0.5">
+                  {rawPlayers.length === 0 ? (
+                    <div className="py-10 text-center text-neutral-400">
+                      <Users size={28} className="mx-auto mb-2 opacity-40" />
+                      <p className="text-xs font-bold text-neutral-300">Abhi tak koi player join nahi hua hai</p>
+                    </div>
+                  ) : filteredPlayers.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-neutral-400">
+                      No players found matching &quot;{joinedSearch}&quot;
+                    </div>
+                  ) : (
+                    filteredPlayers.map((player, idx) => (
+                      <div
+                        key={`${player?.userId || 'p'}_${player?.slot || idx}_${idx}`}
+                        className="p-3 rounded-xl bg-[#0d1e3d] border border-[#1b3464] flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="min-w-[34px] h-7 px-2 rounded-lg bg-blue-500/20 border border-blue-400/30 text-blue-300 text-xs font-bold flex items-center justify-center tabular-nums shrink-0">
+                            #{player?.slot || idx + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-white truncate">
+                              {player?.ign || player?.gameName || player?.username || 'Gamer'}
+                            </p>
+                            {player?.username && (
+                              <p className="text-[11px] text-neutral-400 truncate">
+                                @{player.username}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-semibold text-emerald-400 shrink-0">
+                          Joined
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedJoinedMatch(null);
+                    setJoinedSearch('');
+                  }}
+                  className="mt-4 w-full py-2.5 bg-[#122347] hover:bg-[#1a315e] text-white text-xs font-bold rounded-xl transition-colors"
+                >
+                  Close
+                </button>
+              </motion.div>
+            </motion.div>
+          );
+        })()}
       </AnimatePresence>
 
       {/* Rules Modal */}

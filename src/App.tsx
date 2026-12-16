@@ -59,6 +59,30 @@ class RouteErrorBoundary extends Component<{ children: ReactNode }, { hasError: 
 
   componentDidCatch(error: Error) {
     console.error('RouteErrorBoundary caught screen error:', error);
+    const msg = String(error?.message || '');
+    const isChunkOrHookMismatch =
+      msg.includes('useContext') ||
+      msg.includes('Invalid hook call') ||
+      msg.includes('dynamically imported module') ||
+      msg.includes('Failed to fetch');
+    if (isChunkOrHookMismatch) {
+      try {
+        if (sessionStorage.getItem('sheru_chunk_reloaded') !== '1') {
+          sessionStorage.setItem('sheru_chunk_reloaded', '1');
+          if (typeof caches !== 'undefined') {
+            caches
+              .keys()
+              .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+              .catch(() => {})
+              .finally(() => window.location.reload());
+          } else {
+            window.location.reload();
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
   }
 
   render() {

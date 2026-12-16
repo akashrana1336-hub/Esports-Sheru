@@ -948,10 +948,10 @@ export default function AdminEditMatch({ onPageChange, staffProfile }: AdminEdit
                     Auto Next-Date Match
                   </span>
                 </div>
-                <p className="text-[10px] text-neutral-400 font-semibold mt-1 leading-snug">
+                <p className="text-[11px] text-neutral-400 font-semibold mt-1 leading-snug">
                   {autoRepeatEnabled
-                    ? `Active: Automatically creates next-date matches daily at ${matchForm.time ? extractClockTime(matchForm.time) : 'this time'}.`
-                    : 'Turn ON to automatically publish next-date matches for this mode daily.'}
+                    ? `ON: Roz raat 12:00 AM ke baad agle din ka match ${matchForm.time ? extractClockTime(matchForm.time) : ''} par automatic banega.`
+                    : 'OFF: Turn ON karein taaki is mode ka match roz automatic banta rahe.'}
                 </p>
               </div>
               <button
